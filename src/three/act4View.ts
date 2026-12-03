@@ -85,6 +85,14 @@ export class Act4View implements ActView {
   private upstream: 1 | -1 = 1;
   private initialized = false;
 
+  // 물리적 목 통과 이력 추적 (이전 스텝 목 위 → 현재 스텝 목 아래 실제 이동만 집계)
+  private readonly prevSignedY = new Float32Array(GRAINS_PER_MINUTE);
+  private readonly crossedNeck = new Uint8Array(GRAINS_PER_MINUTE);
+  private readonly flowBins = new Uint8Array(42);
+  private flowBin = 0;
+  private flowSum = 0;
+  private neckFlowRate = 0;
+
   // 흔들림 스프링 + 고요함 지수
   private ox = 0;
   private oy = 0;
@@ -129,12 +137,12 @@ export class Act4View implements ActView {
     if (this.instanced.instanceColor) this.instanced.instanceColor.needsUpdate = true;
     this.spinner.add(this.instanced);
 
-    // 3) 목을 통과하는 가느다란 황금빛 연속 모래 실줄기 글로우 (실제 낙하 중일 때만 은은하게 점등)
+    // 3) 목을 통과하는 가느다란 황금빛 연속 모래 실줄기 글로우 (실제 목 통과 유량에 연동, 표준 오름차순 smoothstep)
     const streamH = GLASS_H * PX_TO_3D * 0.92;
-    const streamGeo = new THREE.CylinderGeometry(0.022, 0.016, streamH, 12, 1, true);
+    const streamGeo = new THREE.CylinderGeometry(0.015, 0.011, streamH, 12, 1, true);
     this.streamMat = new THREE.ShaderMaterial({
       uniforms: {
-        uColor: { value: new THREE.Color('#FFE6B3') },
+        uColor: { value: new THREE.Color('#F7DCA8') },
         uTime: { value: 0 },
         uOpacity: { value: 0 },
       },
@@ -151,9 +159,9 @@ export class Act4View implements ActView {
         uniform float uOpacity;
         varying vec2 vUv;
         void main() {
-          float fadeEnds = smoothstep(0.0, 0.14, vUv.y) * smoothstep(1.0, 0.88, vUv.y);
-          float sparkle = 0.72 + 0.28 * sin(vUv.y * 42.0 + uTime * 16.0);
-          gl_FragColor = vec4(uColor * 1.35, fadeEnds * sparkle * uOpacity);
+          float fadeEnds = smoothstep(0.0, 0.16, vUv.y) * (1.0 - smoothstep(0.86, 1.0, vUv.y));
+          float sparkle = 0.78 + 0.22 * sin(vUv.y * 38.0 + uTime * 14.0);
+          gl_FragColor = vec4(uColor * 1.05, fadeEnds * sparkle * uOpacity);
         }
       `,
       transparent: true,
@@ -165,14 +173,14 @@ export class Act4View implements ActView {
     this.streamMesh.position.set(0, -streamH * 0.5, 0);
     this.outerRig.add(this.streamMesh);
 
-    // 4) 모래시계 주위의 몽환적 황금 후광(1분이 지날수록 점점 따뜻해진다)
-    const aura = createLightBeamMesh(1.35, 1.95, 5.2, '#F7D08A', 0.085);
-    aura.mesh.position.set(0, 0.1, -0.4);
+    // 4) 모래시계 주위의 절제된 황금 후광 (유리 중심부가 흐려지지 않도록 낮은 불투명도 유지)
+    const aura = createLightBeamMesh(1.25, 1.85, 5.0, '#F5CE88', 0.042);
+    aura.mesh.position.set(0, 0.1, -0.55);
     this.auraBeamMat = aura.material;
     this.root.add(aura.mesh);
 
-    this.warmLight = new THREE.PointLight('#F5C478', 1.4, 7.5, 1.7);
-    this.warmLight.position.set(0, 0.2, 1.2);
+    this.warmLight = new THREE.PointLight('#F2C174', 0.9, 7.2, 1.8);
+    this.warmLight.position.set(0.4, 0.25, 1.4);
     this.root.add(this.warmLight);
 
     // 5) 바닥 흑요석 유리 커스틱 반사 원판
@@ -344,6 +352,14 @@ export class Act4View implements ActView {
     this.agitation = 0;
     this.flipFrom = this.angle;
     this.flipT = 0;
+    this.crossedNeck.fill(0);
+    this.flowBins.fill(0);
+    this.flowBin = 0;
+    this.flowSum = 0;
+    this.neckFlowRate = 0;
+    for (let i = 0; i < this.sys.count; i++) {
+      this.prevSignedY[i] = this.sys.y[i] * this.upstream;
+    }
     this.sys.wake();
 
     if (this.reduced) {
@@ -388,16 +404,45 @@ export class Act4View implements ActView {
     this.shape.gate(this.sys, this.upstream);
   };
 
-  private countPassed(): void {
+  /** 모션 줄이기 단계 전환용 단순 위치 집계 */
+  private countPassedReduced(): void {
     let p = 0;
     const n = this.sys.count;
     const Y = this.sys.y;
     const R = this.sys.r;
     const down = -this.upstream;
     for (let i = 0; i < n; i++) {
-      if (Y[i] * down > R[i] * PASS_DEPTH) p++;
+      if (Y[i] * down > R[i] * PASS_DEPTH) {
+        this.crossedNeck[i] = 1;
+        p++;
+      }
     }
     this.passed = p;
+  }
+
+  /** 일반 물리 모드: 이전 스텝 목 위 → 현재 스텝 목 아래로 실제로 통과한 이력만 집계한다 */
+  private recordPhysicalPassages(): number {
+    const n = this.sys.count;
+    const Y = this.sys.y;
+    const R = this.sys.r;
+    const F = this.sys.flags;
+    const up = this.upstream;
+    let newlyPassed = 0;
+    let totalPassed = 0;
+    for (let i = 0; i < n; i++) {
+      const curSigned = Y[i] * up; // > 0 상류, < 0 하류
+      const threshold = -R[i] * PASS_DEPTH;
+      if (this.crossedNeck[i] === 0) {
+        if ((F[i] & FLAG_RELEASED) && this.prevSignedY[i] >= threshold && curSigned < threshold) {
+          this.crossedNeck[i] = 1;
+          newlyPassed++;
+        }
+      }
+      this.prevSignedY[i] = curSigned;
+      if (this.crossedNeck[i] === 1) totalPassed++;
+    }
+    this.passed = totalPassed;
+    return newlyPassed;
   }
 
   step(dt: number): void {
@@ -405,14 +450,14 @@ export class Act4View implements ActView {
     if (!this.initialized) this.ensureInit();
     const sys = this.sys;
 
-    // 모션 줄이기에서도 60초/12초 체험과 완료는 정직하게 동작해야 한다
+    // 모션 줄이기(접근성 단계 전환 모드)에서도 60초/12초 체험과 완료는 정직하게 동작
     if (this.reduced && this.phase === 'running') {
       this.elapsed += dt;
       this.sandTime = Math.min(60, this.sandTime + dt * this.speed);
       const target =
         this.sandTime >= 60
           ? GRAINS_PER_MINUTE
-          : Math.min(GRAINS_PER_MINUTE, Math.floor(this.sandTime / SECONDS_PER_GRAIN) + 1);
+          : Math.min(GRAINS_PER_MINUTE, Math.floor(this.sandTime / SECONDS_PER_GRAIN));
       while (this.released < target) {
         const i = this.shape.nearestToGate(sys, this.upstream);
         if (i < 0) {
@@ -420,7 +465,6 @@ export class Act4View implements ActView {
           break;
         }
         sys.flags[i] |= FLAG_RELEASED;
-        // 모션 줄이기: 알갱이를 바로 아래쪽 유리구로 이동
         sys.y[i] = -this.upstream * rand(14, GLASS_H - 12);
         const hw = Math.max(4, this.shape.halfWidth(Math.abs(sys.y[i])) - 4);
         sys.x[i] = rand(-hw * 0.7, hw * 0.7);
@@ -428,7 +472,7 @@ export class Act4View implements ActView {
         sys.py[i] = sys.y[i];
         this.released++;
       }
-      this.countPassed();
+      this.countPassedReduced();
       if (this.sandTime >= 60 && this.passed >= GRAINS_PER_MINUTE) {
         this.setPhase('done');
         this.onComplete?.();
@@ -444,6 +488,9 @@ export class Act4View implements ActView {
       if (t >= 1) {
         this.angle = this.flipFrom + Math.PI;
         this.normalizeAngle();
+        for (let i = 0; i < sys.count; i++) {
+          this.prevSignedY[i] = sys.y[i] * this.upstream;
+        }
         this.setPhase('running');
       }
       sys.wake();
@@ -471,14 +518,14 @@ export class Act4View implements ActView {
       sys.gy -= (-ax * s + ay * c) * 0.85;
     }
 
-    // 2) 게이트 제어: 정확히 0.05초(모래 시간)마다 1알씩 허가 → 1,200알 = 60초
+    // 2) 게이트 제어: 정확히 0.05초(모래 시간)마다 1알씩 허가 → 1,200알 = 60.0초
     if (this.phase === 'running') {
       this.elapsed += dt;
       this.sandTime = Math.min(60, this.sandTime + dt * this.speed);
       const target =
         this.sandTime >= 60
           ? GRAINS_PER_MINUTE
-          : Math.min(GRAINS_PER_MINUTE, Math.floor(this.sandTime / SECONDS_PER_GRAIN) + 1);
+          : Math.min(GRAINS_PER_MINUTE, Math.floor(this.sandTime / SECONDS_PER_GRAIN));
       while (this.released < target) {
         const i = this.shape.nearestToGate(sys, this.upstream);
         if (i < 0) {
@@ -486,7 +533,7 @@ export class Act4View implements ActView {
           break;
         }
         sys.flags[i] |= FLAG_RELEASED;
-        const kick = this.speed === 5 ? 190 : 84;
+        const kick = this.speed === 5 ? 195 : 88;
         sys.addVelocity(i, 0, -this.upstream * kick, dt);
         this.released++;
         this.flowActivity = Math.min(1, this.flowActivity + 0.06);
@@ -496,19 +543,21 @@ export class Act4View implements ActView {
         for (let i = 0; i < sys.count; i++) sys.flags[i] |= FLAG_RELEASED;
       }
 
-      // 목 위 아치(막힘)를 깨는 미세 진동 + 60초 도달 후 잔여 알 유도
-      const neckZone = GLASS_NECK_HALF * 5;
+      // 순수 물리적 아치 해소 진동 + 종단부 깔때기 경사 유도 (비물리적 좌표 강제 이동 없음!)
+      const neckZone = GLASS_NECK_HALF * 5.2;
       for (let i = 0; i < sys.count; i++) {
+        if (this.crossedNeck[i] === 1) continue;
         const ay = sys.y[i] * this.upstream;
         if (ay > 0 && ay < neckZone) {
-          if (Math.random() < 0.04) {
-            sys.addVelocity(i, -sys.x[i] * 2.2 + rand(-18, 18), -this.upstream * 24, dt);
+          if (Math.random() < 0.045) {
+            sys.addVelocity(i, -sys.x[i] * 2.4 + rand(-20, 20), -this.upstream * 28, dt);
           }
         }
-        // 60초 이후 위쪽 구에 남은 마지막 몇 알이 목으로 부드럽게 모이도록 유도
-        if (this.sandTime >= 60 && ay > -sys.r[i] * PASS_DEPTH) {
-          const pull = this.stall > 0.35 ? 160 : 48;
-          sys.addVelocity(i, -sys.x[i] * 3.8, -this.upstream * pull, dt);
+        // 마지막 몇 알이 평평한 유리 어깨에 정체되지 않도록 순수 가속도(addVelocity)로 목 경사를 따라 굴러 내려오게 유도
+        if (this.sandTime >= 59.4 && ay > -sys.r[i] * PASS_DEPTH) {
+          const boost = this.stall > 0.25 ? 240 : 75;
+          const centerPull = clamp(-sys.x[i] * 5.2, -160, 160);
+          sys.addVelocity(i, centerPull + rand(-12, 12), -this.upstream * boost, dt);
         }
       }
       sys.wake();
@@ -516,34 +565,30 @@ export class Act4View implements ActView {
 
     sys.step(dt);
 
-    // 3) 물리적 통과 수(passed) 집계 — 1,200/1,200알 모두 빠져나갔을 때만 완료!
+    // 3) 물리적 목 통과 이력 집계 — 1,200/1,200알 모두가 실제로 목을 지나 내려갔을 때만 완료!
     if (this.phase === 'running') {
-      this.countPassed();
+      const newlyPassed = this.recordPhysicalPassages();
+      this.flowSum -= this.flowBins[this.flowBin];
+      this.flowBins[this.flowBin] = newlyPassed;
+      this.flowSum += newlyPassed;
+      this.flowBin = (this.flowBin + 1) % this.flowBins.length;
+      this.neckFlowRate = this.flowSum / (this.flowBins.length * dt);
+
       if (this.passed === this.lastPassed) {
         this.stall += dt;
       } else {
         this.stall = 0;
         this.lastPassed = this.passed;
       }
-      // 혹시 5×에서 마지막 1~2알이 목 근처에서 오래 걸리면 한 번 더 아래로 밀어 통과 보장
-      if (this.sandTime >= 60 && this.stall > 0.8 && this.passed < GRAINS_PER_MINUTE) {
-        for (let i = 0; i < sys.count; i++) {
-          if (sys.y[i] * -this.upstream <= sys.r[i] * PASS_DEPTH) {
-            sys.x[i] *= 0.3;
-            sys.y[i] = -this.upstream * (sys.r[i] * (PASS_DEPTH + 1.2));
-            sys.px[i] = sys.x[i];
-            sys.py[i] = sys.y[i];
-          }
-        }
-        this.countPassed();
-      }
       if (this.passed >= GRAINS_PER_MINUTE) {
+        this.neckFlowRate = 0;
         this.setPhase('done');
         this.onComplete?.();
       }
+    } else {
+      this.neckFlowRate *= 0.85;
     }
 
-    // 고요함 지수 감쇠/안정화
     this.agitation *= 0.92;
     this.flowActivity *= 0.95;
   }
@@ -569,21 +614,22 @@ export class Act4View implements ActView {
     // 모래시계 본체 Z축 180° 회전 (물리 중력 각도와 1:1 일치!)
     this.spinner.rotation.z = -this.angle;
 
-    // 1분 진행도에 따라 모래시계 주변 황금 후광이 점점 따뜻하고 깊어짐
-    const prog = this.phase === 'done' ? 1 : this.phase === 'running' ? clamp(this.sandTime / 60, 0, 1) : 0.15;
-    this.auraBeamMat.uniforms.uTime.value = elapsed;
-    this.auraBeamMat.uniforms.uOpacity.value = 0.065 + prog * 0.095;
-    this.causticMat.uniforms.uTime.value = elapsed;
-    this.causticMat.uniforms.uIntensity.value = 0.36 + prog * 0.28;
-    this.warmLight.intensity = 1.25 + prog * 1.15;
+    // 1분 진행도에 따라 절제된 황금 후광이 은은하게 깊어짐 (유리·모래 입체 대비 보존)
+    const prog = this.phase === 'done' ? 1 : this.phase === 'running' ? clamp(this.sandTime / 60, 0, 1) : 0.12;
+    const tVisual = this.reduced ? 0 : elapsed;
+    this.auraBeamMat.uniforms.uTime.value = tVisual;
+    this.auraBeamMat.uniforms.uOpacity.value = 0.032 + prog * 0.044;
+    this.causticMat.uniforms.uTime.value = tVisual;
+    this.causticMat.uniforms.uIntensity.value = 0.32 + prog * 0.24;
+    this.warmLight.intensity = 0.85 + prog * 0.62;
 
-    // 가느다란 황금빛 연속 모래 실줄기 표시 (running 중이고 아직 통과 중일 때)
-    const flowing = this.phase === 'running' && this.passed < GRAINS_PER_MINUTE - 4;
-    const targetStreamOp = flowing && !this.reduced ? 0.72 : 0;
+    // 가느다란 황금빛 실줄기 밝기를 실제 목 통과 유량(neckFlowRate)에 직접 연동 (입자열보다 과하지 않게 절제)
+    const flowNorm = clamp(this.neckFlowRate / (this.speed === 5 ? 95 : 22), 0, 1);
+    const targetStreamOp = this.phase === 'running' && !this.reduced ? flowNorm * 0.38 : 0;
     const curOp = this.streamMat.uniforms.uOpacity.value as number;
-    this.streamMat.uniforms.uOpacity.value = curOp + (targetStreamOp - curOp) * Math.min(1, frameDt * 8);
-    this.streamMat.uniforms.uTime.value = elapsed;
-    this.streamMesh.visible = (this.streamMat.uniforms.uOpacity.value as number) > 0.01;
+    this.streamMat.uniforms.uOpacity.value = curOp + (targetStreamOp - curOp) * Math.min(1, frameDt * 10);
+    this.streamMat.uniforms.uTime.value = tVisual;
+    this.streamMesh.visible = (this.streamMat.uniforms.uOpacity.value as number) > 0.008;
 
     // 1,200알 3D 석영 금빛 규사 InstancedMesh 동기화 (원형 유리구 내부 3D 볼륨 채움!)
     const n = this.sys.count;
@@ -683,22 +729,22 @@ export class Act4View implements ActView {
   onKeyDown(e: KeyboardEvent): void {
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
+      e.stopPropagation();
       this.flip();
     }
+  }
+
+  onContextRestored(): void {
+    this.instanced.instanceMatrix.needsUpdate = true;
+    if (this.instanced.instanceColor) this.instanced.instanceColor.needsUpdate = true;
   }
 
   drawDebug(dbg: DebugContext): void {
     const { ctx, project, rect, fps } = dbg;
     ctx.save();
 
-    // 유리 내벽 프로파일 투영 (회전 반영)
-    const c = Math.cos(this.angle);
-    const s = Math.sin(this.angle);
-    const toLocal = (px: number, py: number) => {
-      const rx = px * c - py * s;
-      const ry = px * s + py * c;
-      return project(rx * PX_TO_3D, -ry * PX_TO_3D, 0);
-    };
+    // 실제 3D 회전·틸트가 반영된 spinner 월드 행렬로 유리 내벽과 게이트를 정밀 투영
+    const toGlass = (px: number, py: number) => project(px * PX_TO_3D, -py * PX_TO_3D, 0, this.spinner);
 
     ctx.strokeStyle = 'rgba(230, 184, 115, 0.85)';
     ctx.lineWidth = 1.4;
@@ -707,7 +753,7 @@ export class Act4View implements ActView {
       for (let k = 0; k <= 40; k++) {
         const py = -GLASS_H + (2 * GLASS_H * k) / 40;
         const px = side * this.shape.halfWidth(Math.abs(py));
-        const p = toLocal(px, py);
+        const p = toGlass(px, py);
         if (k === 0) ctx.moveTo(p.x, p.y);
         else ctx.lineTo(p.x, p.y);
       }
@@ -715,8 +761,8 @@ export class Act4View implements ActView {
     }
 
     // 목 게이트 평면 표시
-    const gL = toLocal(-GLASS_NECK_HALF * 2.5, 0);
-    const gR = toLocal(GLASS_NECK_HALF * 2.5, 0);
+    const gL = toGlass(-GLASS_NECK_HALF * 2.5, 0);
+    const gR = toGlass(GLASS_NECK_HALF * 2.5, 0);
     ctx.strokeStyle = '#FF453A';
     ctx.lineWidth = 2;
     ctx.beginPath();
@@ -730,7 +776,7 @@ export class Act4View implements ActView {
       `GATED: ${fmtCount(this.released)} / ${fmtCount(GRAINS_PER_MINUTE)}  PASSED: ${fmtCount(this.passed)} / ${fmtCount(GRAINS_PER_MINUTE)}`,
       `STILLNESS: ${Math.round(this.stillness)}  STEP: ${this.sys.lastStepMs.toFixed(2)}ms`,
     ];
-    drawHudBox(ctx, rect.left + 12, rect.top + 12, lines);
+    drawHudBox(ctx, Math.max(12, rect.left + 8), Math.max(66, rect.top + 8), lines);
     ctx.restore();
   }
 
@@ -749,6 +795,11 @@ export class Act4View implements ActView {
     this.upstream = 1;
     this.ox = this.oy = this.ovx = this.ovy = 0;
     this.targetYaw = this.targetPitch = 0;
+    this.crossedNeck.fill(0);
+    this.flowBins.fill(0);
+    this.flowBin = 0;
+    this.flowSum = 0;
+    this.neckFlowRate = 0;
     if (this.initialized) this.fillBulb(1);
     this.onPhase?.('idle');
   }

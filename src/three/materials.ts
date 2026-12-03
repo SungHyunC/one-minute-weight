@@ -16,6 +16,8 @@ export interface MaterialLibrary {
   rubyLed: THREE.MeshStandardMaterial;
   amberCore: THREE.MeshStandardMaterial;
   sandColors: THREE.Color[];
+  /** WebGL 컨텍스트 복구 시 PMREM 환경맵과 CPU 캔버스 텍스처를 새 컨텍스트에 재구축한다 */
+  rebuildEnvironment: (renderer: THREE.WebGLRenderer) => THREE.Texture;
   dispose: () => void;
 }
 
@@ -86,7 +88,8 @@ function createStudioEnvironment(renderer: THREE.WebGLRenderer): THREE.Texture {
   envScene.add(backGlow);
 
   const rt = pmrem.fromScene(envScene, 0.035);
-  // 임시 씬 지오메트리/재질 정리
+  const envTex = rt.texture;
+  // 임시 씬 지오메트리/재질 정리 (rt.texture 자체는 유지)
   envScene.traverse((obj) => {
     if (obj instanceof THREE.Mesh) {
       obj.geometry.dispose();
@@ -94,7 +97,7 @@ function createStudioEnvironment(renderer: THREE.WebGLRenderer): THREE.Texture {
     }
   });
   pmrem.dispose();
-  return rt.texture;
+  return envTex;
 }
 
 /** 절차적 브러시드 황동 미세 결 텍스처 (roughness + bump) */
@@ -222,69 +225,69 @@ export function createMaterialLibrary(renderer: THREE.WebGLRenderer): MaterialLi
     envMapIntensity: 1.35,
   });
 
-  // 연마된 흑요석 / 스모크 글라스 좌대
+  // 연마된 흑요석 / 스모크 글라스 좌대 (황금 반사를 절제해 깊은 흑요석 표면과 금빛 모래 대비 극대화)
   const obsidian = new THREE.MeshPhysicalMaterial({
-    color: new THREE.Color('#101119'),
-    metalness: 0.18,
-    roughness: 0.14,
-    clearcoat: 1.0,
-    clearcoatRoughness: 0.08,
-    reflectivity: 0.9,
+    color: new THREE.Color('#0B0C12'),
+    metalness: 0.1,
+    roughness: 0.24,
+    clearcoat: 0.52,
+    clearcoatRoughness: 0.18,
+    reflectivity: 0.65,
     envMap,
-    envMapIntensity: 1.4,
+    envMapIntensity: 0.58,
   });
 
-  // 수공예 붕규산 유리 (굴절 + 클리어코트 + 따뜻한 광택)
+  // 수공예 투명 붕규산 유리 (맑은 굴절 + 얇은 실버-샴페인 반사)
   const glass = new THREE.MeshPhysicalMaterial({
-    color: new THREE.Color('#FFFBF2'),
+    color: new THREE.Color('#FFFFFF'),
     metalness: 0.0,
-    roughness: 0.05,
-    transmission: 0.88,
-    ior: 1.42,
-    thickness: 0.42,
-    attenuationColor: new THREE.Color('#FBE3B8'),
-    attenuationDistance: 4.8,
+    roughness: 0.04,
+    transmission: 0.91,
+    ior: 1.44,
+    thickness: 0.34,
+    attenuationColor: new THREE.Color('#F5E9D6'),
+    attenuationDistance: 9.0,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.04,
+    clearcoatRoughness: 0.035,
     envMap,
-    envMapIntensity: 1.75,
+    envMapIntensity: 1.42,
     transparent: true,
     opacity: 1,
     depthWrite: false,
   });
 
-  // 유리 내벽 두께감 표현용 미세 반사 셸
+  // 유리 내벽 두께감 표현용 초미세 반사 셸
   const glassInner = new THREE.MeshPhysicalMaterial({
-    color: new THREE.Color('#FFEBD0'),
-    metalness: 0.04,
-    roughness: 0.08,
+    color: new THREE.Color('#F4ECDF'),
+    metalness: 0.02,
+    roughness: 0.06,
     transparent: true,
-    opacity: 0.075,
+    opacity: 0.045,
     envMap,
-    envMapIntensity: 1.4,
+    envMapIntensity: 1.15,
     side: THREE.BackSide,
     depthWrite: false,
   });
 
-  const fresnelRim = createFresnelRimMaterial('#F7E0B5', 0.56, 3.0);
+  const fresnelRim = createFresnelRimMaterial('#EFE7D8', 0.42, 3.6);
 
-  // 3D 석영 금빛 규사 (InstancedMesh + instanceColor)
+  // 3D 석영 금빛 규사 (InstancedMesh + instanceColor — 중간톤과 금속 하이라이트 분리)
   const sand = new THREE.MeshStandardMaterial({
     color: new THREE.Color('#FFFFFF'),
-    metalness: 0.48,
-    roughness: 0.3,
-    emissive: new THREE.Color('#3A2108'),
-    emissiveIntensity: 0.36,
+    metalness: 0.38,
+    roughness: 0.36,
+    emissive: new THREE.Color('#2E1A06'),
+    emissiveIntensity: 0.28,
     envMap,
-    envMapIntensity: 1.45,
+    envMapIntensity: 1.32,
   });
 
-  // 2막 루비 레드 알림 LED (블룸에 반응하도록 emissiveIntensity 높임)
+  // 2막 루비 레드 알림 LED (블룸 과번짐을 절제해 인접 텍스트 가독성 보호)
   const rubyLed = new THREE.MeshStandardMaterial({
     color: new THREE.Color(COLORS.ruby),
     emissive: new THREE.Color(COLORS.ruby),
-    emissiveIntensity: 2.3,
-    roughness: 0.18,
+    emissiveIntensity: 1.65,
+    roughness: 0.2,
     metalness: 0.1,
     toneMapped: false,
   });
@@ -293,16 +296,16 @@ export function createMaterialLibrary(renderer: THREE.WebGLRenderer): MaterialLi
   const amberCore = new THREE.MeshStandardMaterial({
     color: new THREE.Color('#E6B873'),
     emissive: new THREE.Color('#C88A44'),
-    emissiveIntensity: 0.65,
+    emissiveIntensity: 0.55,
     roughness: 0.25,
     metalness: 0.6,
     envMap,
-    envMapIntensity: 1.4,
+    envMapIntensity: 1.35,
   });
 
   const sandColors = SAND_TONES.map((hex) => new THREE.Color(hex));
 
-  return {
+  const lib: MaterialLibrary = {
     envMap,
     brass,
     brassDark,
@@ -314,8 +317,20 @@ export function createMaterialLibrary(renderer: THREE.WebGLRenderer): MaterialLi
     rubyLed,
     amberCore,
     sandColors,
+    rebuildEnvironment: (nextRenderer: THREE.WebGLRenderer) => {
+      // 손실된 구 컨텍스트의 텍스처에 dispose()를 호출하면 INVALID_OPERATION 경고가 발생하므로 새 컨텍스트에서 바로 재생성
+      const freshEnv = createStudioEnvironment(nextRenderer);
+      lib.envMap = freshEnv;
+      rough.needsUpdate = true;
+      bump.needsUpdate = true;
+      for (const m of [brass, brassDark, obsidian, glass, glassInner, sand, amberCore]) {
+        m.envMap = freshEnv;
+        m.needsUpdate = true;
+      }
+      return freshEnv;
+    },
     dispose: () => {
-      envMap.dispose();
+      lib.envMap.dispose();
       rough.dispose();
       bump.dispose();
       brass.dispose();
@@ -329,6 +344,8 @@ export function createMaterialLibrary(renderer: THREE.WebGLRenderer): MaterialLi
       amberCore.dispose();
     },
   };
+
+  return lib;
 }
 
 /**
@@ -336,59 +353,59 @@ export function createMaterialLibrary(renderer: THREE.WebGLRenderer): MaterialLi
  * 선명한 한글 라벨·시간 메타·은은한 붉은 LED 반사광·샴페인 미세 테두리를 그린다.
  */
 export function createNoticeSlabTexture(label: string, meta: string): THREE.CanvasTexture {
-  const w = 640;
-  const h = 152;
+  const w = 720;
+  const h = 168;
   const cv = document.createElement('canvas');
   cv.width = w;
   cv.height = h;
   const g = cv.getContext('2d')!;
 
-  // 반투명 스모크 옵시디언 프로스트 배경
+  // 깊은 프로스트 옵시디언 배경 (모바일·데스크톱 모두 높은 텍스트 대비 확보)
   const bg = g.createLinearGradient(0, 0, w, h);
-  bg.addColorStop(0, 'rgba(30, 28, 39, 0.94)');
-  bg.addColorStop(0.55, 'rgba(20, 21, 30, 0.92)');
-  bg.addColorStop(1, 'rgba(28, 22, 26, 0.95)');
+  bg.addColorStop(0, 'rgba(18, 18, 28, 0.97)');
+  bg.addColorStop(0.55, 'rgba(13, 14, 22, 0.96)');
+  bg.addColorStop(1, 'rgba(20, 17, 24, 0.97)');
   g.fillStyle = bg;
   g.fillRect(0, 0, w, h);
 
-  // 좌측 루비 LED 주변 미세한 붉은 확산광
-  const redGlow = g.createRadialGradient(54, h / 2, 4, 54, h / 2, 118);
-  redGlow.addColorStop(0, 'rgba(255, 69, 58, 0.34)');
-  redGlow.addColorStop(0.5, 'rgba(255, 69, 58, 0.08)');
+  // 좌측 루비 LED 주변 절제된 붉은 반사광 (텍스트 첫 글자를 덮지 않도록 반경 제한)
+  const redGlow = g.createRadialGradient(46, h / 2, 3, 46, h / 2, 74);
+  redGlow.addColorStop(0, 'rgba(255, 69, 58, 0.36)');
+  redGlow.addColorStop(0.55, 'rgba(255, 69, 58, 0.08)');
   redGlow.addColorStop(1, 'rgba(255, 69, 58, 0)');
   g.fillStyle = redGlow;
-  g.fillRect(0, 0, 190, h);
+  g.fillRect(0, 0, 140, h);
 
-  // 상단 유리 베벨 하이라이트
-  const gloss = g.createLinearGradient(0, 0, 0, h * 0.42);
-  gloss.addColorStop(0, 'rgba(255, 240, 212, 0.14)');
-  gloss.addColorStop(1, 'rgba(255, 240, 212, 0)');
+  // 상단 유리 엣지 미세 하이라이트
+  const gloss = g.createLinearGradient(0, 0, 0, h * 0.28);
+  gloss.addColorStop(0, 'rgba(255, 244, 224, 0.08)');
+  gloss.addColorStop(1, 'rgba(255, 244, 224, 0)');
   g.fillStyle = gloss;
-  g.fillRect(0, 0, w, h * 0.42);
+  g.fillRect(0, 0, w, h * 0.28);
 
-  // 미세 샴페인 프레임 라인
-  g.strokeStyle = 'rgba(230, 184, 115, 0.32)';
-  g.lineWidth = 3;
+  // 샴페인 골드 미세 테두리
+  g.strokeStyle = 'rgba(230, 184, 115, 0.42)';
+  g.lineWidth = 3.5;
   g.strokeRect(4, 4, w - 8, h - 8);
 
-  // 루비 레드 알림 점 (캔버스 내 보조 코어 + 실제 3D LED 구가 앞에 겹침)
+  // 루비 레드 알림 점
   g.fillStyle = COLORS.ruby;
   g.beginPath();
-  g.arc(54, h / 2, 11, 0, Math.PI * 2);
+  g.arc(46, h / 2, 11, 0, Math.PI * 2);
   g.fill();
 
-  // 알림 본문 텍스트
-  g.fillStyle = '#F7F3EA';
-  g.font = `600 36px ${FONT_SANS}`;
+  // 선명한 고대비 한글 알림 본문 (모바일 축소본에서도 또렷하게 판독 가능)
+  g.fillStyle = '#FFFFFF';
+  g.font = `700 46px ${FONT_SANS}`;
   g.textAlign = 'left';
   g.textBaseline = 'middle';
-  g.fillText(label, 92, h / 2 + 1, w - 196);
+  g.fillText(label, 84, h / 2 + 2, w - 208);
 
   // 우측 메타 시간
-  g.fillStyle = 'rgba(230, 184, 115, 0.78)';
-  g.font = `500 22px ${FONT_MONO}`;
+  g.fillStyle = 'rgba(247, 220, 168, 0.88)';
+  g.font = `600 26px ${FONT_MONO}`;
   g.textAlign = 'right';
-  g.fillText(meta, w - 34, h / 2 + 2);
+  g.fillText(meta, w - 28, h / 2 + 2);
 
   const tex = new THREE.CanvasTexture(cv);
   tex.colorSpace = THREE.SRGBColorSpace;

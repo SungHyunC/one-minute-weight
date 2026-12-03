@@ -47,7 +47,7 @@ export function initActIndicator(): () => number {
 export interface ToggleOptions {
   initial: boolean;
   labels?: [string, string];
-  onChange: (on: boolean) => void | Promise<boolean | void>;
+  onChange: (on: boolean) => boolean | void | Promise<boolean | void>;
 }
 
 /** aria-pressed 토글 버튼 */

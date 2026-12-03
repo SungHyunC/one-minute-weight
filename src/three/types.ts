@@ -4,8 +4,8 @@ import type * as THREE from 'three';
 
 export interface DebugContext {
   ctx: CanvasRenderingContext2D;
-  /** 로컬 3D 좌표를 화면 CSS 픽셀로 투영 */
-  project: (localX: number, localY: number, localZ?: number) => { x: number; y: number };
+  /** 로컬 3D 좌표를 화면 CSS 픽셀로 투영 (targetObj 지정 시 해당 하위 rig/spinner의 월드 행렬 사용) */
+  project: (localX: number, localY: number, localZ?: number, targetObj?: THREE.Object3D) => { x: number; y: number };
   /** 스테이지 화면 영역 (CSS px) */
   rect: DOMRect;
   fps: number;
@@ -47,12 +47,18 @@ export interface ActView {
   drawDebug(dbg: DebugContext): void;
   /** 처음 보일 때 / 유휴 예열 */
   prewarm?(): void;
-  /** 포인터 이벤트 (true를 반환하면 터치 스크롤을 막고 드래그를 캡처한다) */
+  /** 터치 시작 시 실제 드래그 가능한 오브젝트(예: 2막 알림 슬랩)에 적중했는지 검사 */
+  hitTestTouch?(e: ActPointerEvent): boolean;
+  /** 포인터 이벤트 (true를 반환하면 드래그를 캡처한다) */
   onPointerDown?(e: ActPointerEvent): boolean;
   onPointerMove?(e: ActPointerEvent): void;
   onPointerUp?(e: ActPointerEvent): void;
+  /** 브라우저가 포인터를 취소(pointercancel)했을 때 안전 복구 (던지기/삭제 금지) */
+  onPointerCancel?(e: ActPointerEvent): void;
   onPointerLeave?(): void;
   onKeyDown?(e: KeyboardEvent): void;
+  /** WebGL 컨텍스트 복구 후 캔버스 텍스처·인스턴스 버퍼 재업로드 표시 */
+  onContextRestored?(): void;
   reset(): void;
   dispose(): void;
 }

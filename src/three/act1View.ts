@@ -124,10 +124,10 @@ export class Act1View implements ActView {
 
     this.rig.add(nozzleGroup);
 
-    // 2) 볼류메트릭 앰버 빛기둥
+    // 2) 볼류메트릭 앰버 빛기둥 (부드러운 경계, 흑요석 좌대 대비 강조)
     const tray3DY = this.pyTo3D(TRAY_Y);
     const beamH = nozzleY - tray3DY + 0.15;
-    const beam = createLightBeamMesh(0.14, 2.15, beamH, '#F6CE88', 0.13);
+    const beam = createLightBeamMesh(0.14, 2.05, beamH, '#F6CE88', 0.095);
     beam.mesh.position.set(0, (nozzleY + tray3DY) * 0.5, -0.05);
     this.beamMat = beam.material;
     this.rig.add(beam.mesh);
@@ -325,10 +325,11 @@ export class Act1View implements ActView {
     this.pitch += (targetPitch - this.pitch) * lerp;
     this.rig.rotation.set(this.pitch, this.yaw, 0);
 
-    // 셰이더 업데이트
-    this.beamMat.uniforms.uTime.value = elapsed;
-    this.causticMat.uniforms.uTime.value = elapsed;
-    this.slitGlowMat.opacity = 0.62 + 0.18 * Math.sin(elapsed * 2.4);
+    // 셰이더 업데이트 (모션 줄이기 시 장식 조명·슬릿 맥동 시간 고정)
+    const tVisual = this.reduced ? 0 : elapsed;
+    this.beamMat.uniforms.uTime.value = tVisual;
+    this.causticMat.uniforms.uTime.value = tVisual;
+    this.slitGlowMat.opacity = this.reduced ? 0.68 : 0.62 + 0.18 * Math.sin(elapsed * 2.4);
 
     if (!this.reduced) this.dust.step(frameDt);
 
@@ -413,19 +414,25 @@ export class Act1View implements ActView {
   onKeyDown(e: KeyboardEvent): void {
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
+      e.stopPropagation();
       this.addHandful();
     }
+  }
+
+  onContextRestored(): void {
+    this.instanced.instanceMatrix.needsUpdate = true;
+    if (this.instanced.instanceColor) this.instanced.instanceColor.needsUpdate = true;
   }
 
   drawDebug(dbg: DebugContext): void {
     const { ctx, project, rect, fps } = dbg;
     ctx.save();
-    // 받침 선분 경계 투영
+    // 받침 선분 경계 투영 (rig 월드 행렬 기준 정밀 일치)
     ctx.strokeStyle = 'rgba(230, 184, 115, 0.85)';
     ctx.lineWidth = 1.5;
     for (const seg of this.sys.segments) {
-      const a = project(this.pxTo3D(seg.ax), this.pyTo3D(seg.ay), 0);
-      const b = project(this.pxTo3D(seg.bx), this.pyTo3D(seg.by), 0);
+      const a = project(this.pxTo3D(seg.ax), this.pyTo3D(seg.ay), 0, this.rig);
+      const b = project(this.pxTo3D(seg.bx), this.pyTo3D(seg.by), 0, this.rig);
       ctx.beginPath();
       ctx.moveTo(a.x, a.y);
       ctx.lineTo(b.x, b.y);
@@ -438,7 +445,7 @@ export class Act1View implements ActView {
       `GRAINS: ${fmtCount(this.sys.count)} / ${fmtCount(GRAINS_PER_MINUTE)} (cap ${this.cap})`,
       `CONTACTS: ${this.sys.contacts}  MOVING: ${this.sys.movingCount}`,
     ];
-    drawHudBox(ctx, rect.left + 12, rect.top + 12, lines);
+    drawHudBox(ctx, Math.max(12, rect.left + 8), Math.max(66, rect.top + 8), lines);
     ctx.restore();
   }
 

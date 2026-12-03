@@ -148,7 +148,11 @@ export class Act3View implements ActView {
   private pourAcc = 0;
   private readonly pourRate = 450;
   presetMinutes = 47;
+  /** 단일 진실 공급원(Single Source of Truth) — UI aria-pressed 와 100% 동기화 */
+  private readonly desiredIds = new Set<string>();
   private blocks: WeightBlock3D[] = [];
+  private readonly spoutArmGroup = new THREE.Group();
+  private spoutArmBar!: THREE.Mesh;
   private landingActivity = 0;
   private lastReported = '';
   private initialized = false;
@@ -383,13 +387,40 @@ export class Act3View implements ActView {
   }
 
   private buildPourSpout(): void {
-    this.spoutGroup.position.set(this.pxTo3D(this.spoutX), this.pyTo3D(36), 0);
-    const body = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.09, 0.34, 24), this.mats.brass);
+    const spoutY3 = this.pyTo3D(36);
+    const pivotY3 = this.pyTo3D(PIVOT_Y);
+    const spoutX3 = this.pxTo3D(this.spoutX);
+
+    // 중앙 기둥 상단에서 오른쪽 노즐로 이어지는 얇은 브러시드 황동 캔틸레버 지지대
+    const postH = spoutY3 - (pivotY3 + 0.36);
+    const rearPost = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.026, Math.max(0.2, postH + 0.14), 14), this.mats.brassDark);
+    rearPost.position.set(0, pivotY3 + 0.36 + postH * 0.5, -0.18);
+    this.spoutArmGroup.add(rearPost);
+
+    const elbow = new THREE.Mesh(new THREE.SphereGeometry(0.036, 14, 14), this.mats.brass);
+    elbow.position.set(0, spoutY3 + 0.1, -0.18);
+    this.spoutArmGroup.add(elbow);
+
+    this.spoutArmBar = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 1, 12), this.mats.brass);
+    this.spoutArmBar.rotation.z = Math.PI / 2;
+    this.spoutArmBar.position.set(spoutX3 * 0.5, spoutY3 + 0.1, -0.18);
+    this.spoutArmBar.scale.set(1, Math.max(0.2, Math.abs(spoutX3)), 1);
+    this.spoutArmGroup.add(this.spoutArmBar);
+
+    this.rig.add(this.spoutArmGroup);
+
+    // 노즐 본체 + 뒤쪽 지지대 연결 브래킷
+    this.spoutGroup.position.set(spoutX3, spoutY3, 0);
+    const body = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.085, 0.32, 24), this.mats.brass);
     this.spoutGroup.add(body);
-    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.175, 0.018, 10, 28), this.mats.brassDark);
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.155, 0.016, 10, 28), this.mats.brassDark);
     ring.rotation.x = Math.PI / 2;
     ring.position.y = 0.08;
     this.spoutGroup.add(ring);
+    const bracket = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.2, 10), this.mats.brassDark);
+    bracket.rotation.x = Math.PI / 2;
+    bracket.position.set(0, 0.1, -0.1);
+    this.spoutGroup.add(bracket);
     this.rig.add(this.spoutGroup);
   }
 
@@ -399,18 +430,20 @@ export class Act3View implements ActView {
 
   leftMinutes(): number {
     let m = 0;
-    for (const b of this.blocks) if (b.state !== 'leaving') m += b.def.minutes;
+    for (const v of VALUES) if (this.desiredIds.has(v.id)) m += v.minutes;
     return m;
   }
 
   selectedIds(): string[] {
-    return this.blocks.filter((b) => b.state !== 'leaving').map((b) => b.def.id);
+    return VALUES.filter((v) => this.desiredIds.has(v.id)).map((v) => v.id);
   }
 
+  /** 오른쪽 접시에 실제로 담긴 활성(페이드 아웃 제외) 모래 알 수 */
   grainsInPan(): number {
     let n = 0;
     for (let i = 0; i < this.sys.count; i++) {
-      if (this.sys.flags[i] & FLAG_COUNTED) n++;
+      const f = this.sys.flags[i];
+      if ((f & FLAG_COUNTED) && !(f & FLAG_FADING)) n++;
     }
     return n;
   }
@@ -441,9 +474,14 @@ export class Act3View implements ActView {
   }
 
   toggleValue(id: string, on: boolean): void {
-    const existing = this.blocks.find((b) => b.def.id === id);
     if (on) {
-      if (existing && existing.state !== 'leaving') return;
+      this.desiredIds.add(id);
+      // 이탈 중인(leaving) 블록은 무시하고 활성 블록만 조회한다 (빠른 연타 시 잔류 방지)
+      const active = this.blocks.find((b) => b.def.id === id && b.state !== 'leaving');
+      if (active) {
+        this.notifyIfChanged(true);
+        return;
+      }
       const def = VALUES.find((v) => v.id === id);
       if (!def) return;
       const w = clamp(102 + def.minutes * 1.15, 112, 152);
@@ -451,13 +489,13 @@ export class Act3View implements ActView {
       const tex = createWeightBlockTexture(def.short, def.minutes);
       const frontMat = new THREE.MeshPhysicalMaterial({
         map: tex,
-        roughness: 0.25,
-        metalness: 0.22,
-        clearcoat: 0.9,
+        roughness: 0.34,
+        metalness: 0.16,
+        clearcoat: 0.45,
         transparent: true,
         opacity: 1,
         envMap: this.mats.envMap,
-        envMapIntensity: 1.2,
+        envMapIntensity: 0.85,
       });
 
       const w3 = w * PX_TO_3D;
@@ -465,16 +503,13 @@ export class Act3View implements ActView {
       const d3 = 0.44;
       const group = new THREE.Group();
 
-      // 흑요석 본체
       const body = new THREE.Mesh(new RoundedBoxGeometry(w3, h3, d3, 3, 0.035), this.mats.obsidian);
       group.add(body);
 
-      // 앞면 각인 플레이트
       const plate = new THREE.Mesh(new THREE.PlaneGeometry(w3 - 0.04, h3 - 0.04), frontMat);
       plate.position.z = d3 * 0.5 + 0.004;
       group.add(plate);
 
-      // 상단 황동 테두리 & 무게추 손잡이 노브
       const topBar = new THREE.Mesh(new THREE.BoxGeometry(w3 - 0.04, 0.022, d3 + 0.01), this.mats.brass);
       topBar.position.y = h3 * 0.5;
       group.add(topBar);
@@ -507,11 +542,17 @@ export class Act3View implements ActView {
         block.state = 'landed';
         this.instantSettle();
       }
-    } else if (existing) {
-      existing.state = 'leaving';
+    } else {
+      this.desiredIds.delete(id);
+      // 동일 ID의 모든 활성 블록을 즉시 이탈(leaving) 상태로 전환
+      for (const b of this.blocks) {
+        if (b.def.id === id) b.state = 'leaving';
+      }
       this.recomputeBlockStack();
       if (this.reduced) {
-        this.removeBlock(existing);
+        for (const b of [...this.blocks]) {
+          if (b.def.id === id) this.removeBlock(b);
+        }
         this.instantSettle();
       }
     }
@@ -603,7 +644,12 @@ export class Act3View implements ActView {
     this.leftX = nextLX;
     this.leftY = nextLY;
     this.spoutX = nextRX;
-    this.spoutGroup.position.x = this.pxTo3D(this.spoutX);
+    const spoutX3 = this.pxTo3D(this.spoutX);
+    this.spoutGroup.position.x = spoutX3;
+    if (this.spoutArmBar) {
+      this.spoutArmBar.position.x = spoutX3 * 0.5;
+      this.spoutArmBar.scale.y = Math.max(0.2, Math.abs(spoutX3));
+    }
 
     for (let k = 0; k < this.bowlLocal.length; k++) {
       const loc = this.bowlLocal[k];
@@ -659,13 +705,16 @@ export class Act3View implements ActView {
       }
     }
 
-    // 3) 왼쪽 가치 무게추 낙하·착지·이탈 물리
+    // 3) 왼쪽 가치 무게추 낙하·착지·이탈 물리 (desiredIds 단일 진실 공급원 불변식 보장)
     let leftMass = 0;
     for (let k = this.blocks.length - 1; k >= 0; k--) {
       const b = this.blocks[k];
+      if (!this.desiredIds.has(b.def.id) && b.state !== 'leaving') {
+        b.state = 'leaving';
+      }
       if (b.state === 'leaving') {
-        b.alpha -= dt * 3.2;
-        b.y -= dt * 110;
+        b.alpha -= dt * 3.8;
+        b.y -= dt * 120;
         if (b.alpha <= 0) {
           this.removeBlock(b);
           continue;
@@ -683,14 +732,13 @@ export class Act3View implements ActView {
           this.landingActivity = Math.min(1, this.landingActivity + 0.45);
         }
       } else {
-        // 적층 높이가 바뀌었을 때 부드럽게 안착
         if (b.y < b.rest) {
           b.vy += 1000 * dt;
           b.y = Math.min(b.rest, b.y + b.vy * dt);
           if (b.y === b.rest) b.vy = 0;
         }
       }
-      if (b.state === 'landed') {
+      if (b.state === 'landed' && this.desiredIds.has(b.def.id)) {
         leftMass += (b.def.minutes * 60) / SCALE_SECONDS_PER_GRAIN;
       }
     }
@@ -745,7 +793,7 @@ export class Act3View implements ActView {
     this.pitch += (targetPitch - this.pitch) * lerp;
     this.rig.rotation.set(this.pitch, this.yaw, 0);
 
-    this.causticMat.uniforms.uTime.value = elapsed;
+    this.causticMat.uniforms.uTime.value = this.reduced ? 0 : elapsed;
 
     // 천칭대 회전 (2D 양수 theta = 오른쪽이 내려감 → 3D에서는 z축 음수 회전)
     this.beamGroup.rotation.z = -this.beam.theta;
@@ -802,13 +850,23 @@ export class Act3View implements ActView {
     return clamp(this.landingActivity * 0.7 + this.sys.movingCount / 600, 0, 0.9);
   }
 
+  onContextRestored(): void {
+    for (const b of this.blocks) {
+      b.tex.needsUpdate = true;
+      b.frontMat.envMap = this.mats.envMap;
+      b.frontMat.needsUpdate = true;
+    }
+    this.instanced.instanceMatrix.needsUpdate = true;
+    if (this.instanced.instanceColor) this.instanced.instanceColor.needsUpdate = true;
+  }
+
   drawDebug(dbg: DebugContext): void {
     const { ctx, project, rect, fps } = dbg;
     ctx.save();
-    // 받침점 & 양팔 선분
-    const pFulc = project(0, this.pyTo3D(PIVOT_Y), 0);
-    const pL = project(this.pxTo3D(this.leftX), this.pyTo3D(this.leftY), 0);
-    const pR = project(this.pxTo3D(this.rightX), this.pyTo3D(this.rightY), 0);
+    // 받침점 & 양팔 선분 (rig 월드 행렬 기준 정밀 투영)
+    const pFulc = project(0, this.pyTo3D(PIVOT_Y), 0, this.rig);
+    const pL = project(this.pxTo3D(this.leftX), this.pyTo3D(this.leftY), 0, this.rig);
+    const pR = project(this.pxTo3D(this.rightX), this.pyTo3D(this.rightY), 0, this.rig);
     ctx.strokeStyle = 'rgba(230, 184, 115, 0.85)';
     ctx.lineWidth = 1.5;
     ctx.beginPath();
@@ -817,8 +875,8 @@ export class Act3View implements ActView {
 
     // 오른쪽 접시 운동학 선분
     for (const seg of this.bowlSegs) {
-      const a = project(this.pxTo3D(seg.ax), this.pyTo3D(seg.ay), 0);
-      const b = project(this.pxTo3D(seg.bx), this.pyTo3D(seg.by), 0);
+      const a = project(this.pxTo3D(seg.ax), this.pyTo3D(seg.ay), 0, this.rig);
+      const b = project(this.pxTo3D(seg.bx), this.pyTo3D(seg.by), 0, this.rig);
       ctx.beginPath();
       ctx.moveTo(a.x, a.y);
       ctx.lineTo(b.x, b.y);
@@ -840,12 +898,13 @@ export class Act3View implements ActView {
       `MASS L: ${this.beam.massLeft.toFixed(0)}  R: ${this.beam.massRight.toFixed(0)} (target ${this.targetGrains()})`,
       `TAU load:${this.beam.tauLoad.toFixed(2)} rest:${this.beam.tauRestore.toFixed(2)} damp:${this.beam.tauDamp.toFixed(2)}`,
     ];
-    drawHudBox(ctx, rect.left + 12, rect.top + 12, lines);
+    drawHudBox(ctx, Math.max(12, rect.left + 8), Math.max(66, rect.top + 8), lines);
     ctx.restore();
   }
 
   reset(): void {
     this.presetMinutes = 47;
+    this.desiredIds.clear();
     for (const b of [...this.blocks]) this.removeBlock(b);
     this.sys.clear();
     this.pourAcc = 0;

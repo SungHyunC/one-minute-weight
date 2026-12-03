@@ -250,26 +250,27 @@ export class Act2View implements ActView {
       const box = new RigidBox(x, y, slabW, slabH, TILTS[k], 0.36);
 
       const tex = createNoticeSlabTexture(def.label, def.meta);
+      // 정면 텍스트 가독성을 위해 전면부는 절제된 매트 프로스트 마감(핫스폿 반사 억제)
       const frontMat = new THREE.MeshPhysicalMaterial({
         map: tex,
-        roughness: 0.22,
-        metalness: 0.08,
-        clearcoat: 0.85,
-        clearcoatRoughness: 0.12,
+        roughness: 0.52,
+        metalness: 0.04,
+        clearcoat: 0.14,
+        clearcoatRoughness: 0.45,
         transparent: true,
-        opacity: 0.95,
+        opacity: 0.97,
         envMap: this.mats.envMap,
-        envMapIntensity: 1.1,
+        envMapIntensity: 0.45,
       });
       const sideMat = new THREE.MeshPhysicalMaterial({
         color: new THREE.Color('#23202E'),
-        roughness: 0.16,
+        roughness: 0.18,
         metalness: 0.15,
-        clearcoat: 1.0,
+        clearcoat: 0.9,
         transparent: true,
-        opacity: 0.82,
+        opacity: 0.84,
         envMap: this.mats.envMap,
-        envMapIntensity: 1.4,
+        envMapIntensity: 1.25,
       });
 
       const w3 = slabW * PX_TO_3D;
@@ -284,15 +285,15 @@ export class Act2View implements ActView {
       group.add(bodyMesh);
 
       // 앞면 고해상도 한글 라벨 플레이트
-      const faceGeo = new THREE.PlaneGeometry(w3 - 0.04, h3 - 0.04);
+      const faceGeo = new THREE.PlaneGeometry(w3 - 0.03, h3 - 0.03);
       const faceMesh = new THREE.Mesh(faceGeo, frontMat);
       faceMesh.position.z = d3 * 0.5 + 0.004;
       faceMesh.userData.noticeIndex = k;
       group.add(faceMesh);
 
-      // 3D 발광 루비 레드 알림 LED 구체 (#FF453A)
-      const led = new THREE.Mesh(new THREE.SphereGeometry(0.052, 16, 16), this.mats.rubyLed);
-      led.position.set(-w3 * 0.5 + 0.175, 0, d3 * 0.5 + 0.025);
+      // 3D 발광 루비 레드 알림 LED 구체 (#FF453A — 첫 글자를 덮지 않도록 좌측 여백 정렬)
+      const led = new THREE.Mesh(new THREE.SphereGeometry(0.042, 16, 16), this.mats.rubyLed);
+      led.position.set(-w3 * 0.5 + 0.125, 0, d3 * 0.5 + 0.022);
       group.add(led);
 
       // 황동 미세 상단 엣지 바
@@ -342,17 +343,17 @@ export class Act2View implements ActView {
   prewarm(): void {
     if (this.initialized) return;
     this.initialized = true;
-    // 맨 위 알림 슬랩들 위에 금빛 모래가 이미 수북하게 막혀 쌓여 있도록 초기 시뮬레이션
+    // 맨 위 알림 슬랩(y=110) 위쪽 공간에 금빛 모래가 수북이 막혀 쌓여 있도록 초기 시뮬레이션
     const n = this.prefillCount;
     for (let k = 0; k < n; k++) {
-      const y = TOP_Y + 8 + (k / n) * 44;
-      const hw = Math.max(24, this.funnelHalfAt(y) - 28);
-      const x = CX + rand(-hw * 0.82, hw * 0.82);
+      const y = TOP_Y + 4 + (k / n) * 24;
+      const hw = Math.max(24, this.funnelHalfAt(y) - 32);
+      const x = CX + rand(-hw * 0.78, hw * 0.78);
       const g = randomGrain(1, GRAIN_R_MIN, GRAIN_R_MAX);
       this.sys.add(x, y, g.r, g.c);
     }
     for (let s = 0; s < 140; s++) this.sys.step(1 / 120);
-    // 예열 중 떨어진 소량 유량 버퍼를 0으로 초기화 (모든 알림이 막힌 초기 상태 = FLOW 0.0)
+    // 모든 알림이 막힌 초기 상태에서 유량 0.0 · 누계 0알 보장
     this.flowBins.fill(0);
     this.flowSum = 0;
     this.flowRate = 0;
@@ -397,7 +398,7 @@ export class Act2View implements ActView {
     return false;
   }
 
-  private launchNotice(nt: Notice3D, dir: -1 | 1): void {
+  private launchNotice(nt: Notice3D, _dir: -1 | 1): void {
     if (this.held === nt) {
       this.held = null;
       this.activePointerId = -1;
@@ -408,16 +409,17 @@ export class Act2View implements ActView {
       nt.fade = 0;
       nt.group.visible = false;
     } else {
+      // 좌측 텍스트 영역을 가로지르지 않도록 우상방·깊이 방향으로 우아하게 퇴장
       b.state = 'free';
-      b.vx = dir * rand(380, 560);
-      b.vy = rand(-340, -190);
-      b.w = dir * rand(3.5, 6.8);
-      nt.vz = rand(1.4, 2.8);
-      nt.vrx = rand(-4.2, 4.2);
-      nt.vry = dir * rand(3.6, 6.4);
+      b.vx = rand(110, 260);
+      b.vy = rand(-300, -170);
+      b.w = rand(2.8, 5.6);
+      nt.vz = rand(-3.6, -2.0);
+      nt.vrx = rand(-3.8, 3.8);
+      nt.vry = rand(3.2, 5.4);
     }
     // 치워지는 순간 3D 금빛 먼지 파편 방출
-    this.dust.emit(this.pxTo3D(b.x), this.pyTo3D(b.y), nt.zPos + 0.1, dir * 1.1, 0.7, 0.4, 22);
+    this.dust.emit(this.pxTo3D(b.x), this.pyTo3D(b.y), nt.zPos + 0.1, 0.6, 0.7, 0.3, 22);
     this.sys.wake();
     this.onChange?.(this.remaining(), nt.index);
   }
@@ -436,9 +438,11 @@ export class Act2View implements ActView {
     for (const nt of this.notices) {
       const b = nt.box;
       if (b.state !== 'lodged' && b.state !== 'held') continue;
-      const hw = b.hw;
+      // 끼어 있는 상태(lodged)에서는 깔때기 양쪽 유리벽까지 빈틈없이 밀착해 초기 FLOW 0.0을 보장
+      const sealPad = b.state === 'lodged' ? 38 : 0;
+      const hw = b.hw + sealPad;
       const hh = b.hh;
-      const ex = b.extentX() + 4;
+      const ex = b.extentX() + sealPad + 4;
       const ey = b.extentY() + 4;
       const bx = b.x;
       const by = b.y;
@@ -561,8 +565,22 @@ export class Act2View implements ActView {
         nt.zPos += nt.vz * dt;
         nt.rotX += nt.vrx * dt;
         nt.rotY += nt.vry * dt;
-        nt.fade = Math.max(0, nt.fade - dt * 1.15);
-        if (nt.fade <= 0 || Math.abs(b.x - CX) > PHYS_W * 1.2 || b.y > PHYS_H + 220) {
+        const localX = this.pxTo3D(b.x);
+        const localY = this.pyTo3D(b.y);
+        // 3D 무대 슬롯 경계(특히 좌측 카피 영역) 밖으로 넘어가기 전에 부드럽게 페이드아웃·소멸
+        let fadeRate = 1.65;
+        if (localX < -1.55) {
+          b.vx *= Math.pow(0.06, dt);
+          fadeRate = 5.5;
+        }
+        nt.fade = Math.max(0, nt.fade - dt * fadeRate);
+        if (
+          nt.fade <= 0.01 ||
+          localX <= -2.35 ||
+          localX >= 2.75 ||
+          Math.abs(localY) >= 2.85 ||
+          b.y > PHYS_H + 140
+        ) {
           b.state = 'gone';
           nt.fade = 0;
         }
@@ -597,10 +615,10 @@ export class Act2View implements ActView {
     this.pitch += (targetPitch - this.pitch) * lerp;
     this.rig.rotation.set(this.pitch, this.yaw, 0);
 
-    // 남은 알림 수에 따라 루비 레드 반사광 세기 및 미세 맥동
+    // 남은 알림 수에 따라 루비 레드 반사광 세기 (모션 줄이기 시 맥동 고정)
     const rem = this.remaining();
-    const pulse = 0.85 + 0.15 * Math.sin(elapsed * 3.1);
-    this.rubyLight.intensity = (rem / 5) * 1.85 * pulse;
+    const pulse = this.reduced ? 0.92 : 0.85 + 0.15 * Math.sin(elapsed * 3.1);
+    this.rubyLight.intensity = (rem / 5) * 1.25 * pulse;
 
     if (!this.reduced) this.dust.step(frameDt);
 
@@ -660,36 +678,39 @@ export class Act2View implements ActView {
     return clamp(0.1 + this.flowRate / 120 + this.sys.movingCount / 900, 0, 1);
   }
 
-  onPointerDown(e: ActPointerEvent): boolean {
-    // 1) Three.js Raycaster로 3D 알림 슬랩 히트 검사 (터치 스크롤 충돌 방지를 위해 실제 슬랩 위에서만 true 반환!)
+  private findHitNotice(e: ActPointerEvent): Notice3D | null {
+    // 1) Three.js Raycaster로 3D 알림 슬랩 히트 검사
     const hitTargets = this.notices
       .filter((nt) => nt.box.state === 'lodged')
       .map((nt) => nt.hitMesh);
-    let hitNotice: Notice3D | null = null;
-
     if (hitTargets.length > 0) {
       const hits = e.raycaster.intersectObjects(hitTargets, false);
       if (hits.length > 0) {
         const idx = hits[0].object.userData.noticeIndex as number | undefined;
         if (idx !== undefined && this.notices[idx]?.box.state === 'lodged') {
-          hitNotice = this.notices[idx];
+          return this.notices[idx];
         }
       }
     }
-
-    // 2) 보조: OBB 물리 평면 히트 검사 (모바일 손가락 여유 패딩 10px)
+    // 2) 보조: OBB 물리 평면 히트 검사 (모바일 손가락 여유 패딩)
     const px = CX + e.localX / PX_TO_3D;
     const py = CY - e.localY / PX_TO_3D;
-    if (!hitNotice) {
-      const pad = e.pointerType === 'touch' ? 12 : 4;
-      for (const nt of this.notices) {
-        if (nt.box.state === 'lodged' && nt.box.contains(px, py, pad)) {
-          hitNotice = nt;
-          break;
-        }
+    const pad = e.pointerType === 'touch' ? 10 : 4;
+    for (const nt of this.notices) {
+      if (nt.box.state === 'lodged' && nt.box.contains(px, py, pad)) {
+        return nt;
       }
     }
+    return null;
+  }
 
+  /** non-passive touchstart에서 실제 슬랩 위 터치만 스크롤을 막도록 판정한다 */
+  hitTestTouch(e: ActPointerEvent): boolean {
+    return this.held !== null || this.findHitNotice(e) !== null;
+  }
+
+  onPointerDown(e: ActPointerEvent): boolean {
+    const hitNotice = this.findHitNotice(e);
     if (!hitNotice) return false; // 빈 배경 터치 → 네이티브 스크롤 허용!
 
     if (this.reduced) {
@@ -697,12 +718,14 @@ export class Act2View implements ActView {
       return true;
     }
 
+    const px = CX + e.localX / PX_TO_3D;
+    const py = CY - e.localY / PX_TO_3D;
     this.held = hitNotice;
     this.activePointerId = e.pointerId;
     this.downClient = { x: e.clientX, y: e.clientY };
     this.grabbedAt = performance.now();
     hitNotice.box.startDrag(px, py);
-    hitNotice.zPos = 0.52; // 잡으면 앞으로 살짝 떠올라 입체감 극대화
+    hitNotice.zPos = 0.52;
     this.sys.wake();
     return true;
   }
@@ -713,7 +736,6 @@ export class Act2View implements ActView {
     const py = CY - e.localY / PX_TO_3D;
     this.held.box.targetX = px;
     this.held.box.targetY = py;
-    // 살짝 3D 기울임 반응
     this.held.rotY = clamp((px - this.held.box.x) * 0.004, -0.35, 0.35);
     this.sys.wake();
   }
@@ -730,45 +752,71 @@ export class Act2View implements ActView {
     const speed = Math.hypot(b.vx, b.vy);
     const pulledOut = Math.hypot(b.x - b.home.x, b.y - b.home.y) > 48;
 
-    // 짧은 탭/클릭이거나 일정 속도/거리 이상 끌어당겼으면 밖으로 날려 치움
     if ((elapsed < 280 && moveDist < 18) || speed > 140 || pulledOut) {
-      const dir: -1 | 1 = b.vx !== 0 ? (b.vx >= 0 ? 1 : -1) : nt.index % 2 === 0 ? -1 : 1;
+      // 좌측 텍스트 침범을 막기 위해 좌향 과속도를 제한하고 깊이(-Z) 퇴장을 섞는다
+      b.vx = clamp(b.vx, -160, 420);
       if (speed < 240) {
-        b.vx = dir * rand(360, 520);
-        b.vy = Math.min(b.vy, -180);
-        b.w = dir * rand(3.2, 6.2);
+        b.vx = rand(110, 260);
+        b.vy = Math.min(b.vy, -170);
+        b.w = rand(2.8, 5.6);
       }
       b.state = 'free';
-      nt.vz = rand(1.4, 2.6);
+      nt.vz = rand(-3.6, -2.0);
       nt.vrx = rand(-3.8, 3.8);
-      nt.vry = dir * rand(3.4, 6.0);
-      this.dust.emit(this.pxTo3D(b.x), this.pyTo3D(b.y), nt.zPos + 0.1, dir * 1.1, 0.7, 0.4, 20);
+      nt.vry = rand(3.0, 5.4);
+      this.dust.emit(this.pxTo3D(b.x), this.pyTo3D(b.y), nt.zPos + 0.1, 0.6, 0.7, 0.3, 20);
       this.onChange?.(this.remaining(), nt.index);
     } else {
-      // 살짝만 움직이고 놓으면 제자리 복귀
-      b.reset();
-      nt.zPos = 0.18 + (4 - nt.index) * 0.025;
-      nt.rotX = nt.rotY = 0;
+      this.restoreHeld(nt);
     }
     this.sys.wake();
+  }
+
+  /** pointercancel 시 슬랩을 던지거나 삭제하지 않고 제자리로 안전 복귀시킨다 */
+  onPointerCancel(e: ActPointerEvent): void {
+    if (!this.held || e.pointerId !== this.activePointerId) return;
+    const nt = this.held;
+    this.held = null;
+    this.activePointerId = -1;
+    this.restoreHeld(nt);
+    this.sys.wake();
+  }
+
+  private restoreHeld(nt: Notice3D): void {
+    nt.box.reset();
+    nt.zPos = 0.18 + (4 - nt.index) * 0.025;
+    nt.rotX = nt.rotY = 0;
   }
 
   onKeyDown(e: KeyboardEvent): void {
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
+      e.stopPropagation();
       this.clearOne();
     }
+  }
+
+  onContextRestored(): void {
+    for (const nt of this.notices) {
+      nt.tex.needsUpdate = true;
+      nt.frontMat.envMap = this.mats.envMap;
+      nt.frontMat.needsUpdate = true;
+      nt.sideMat.envMap = this.mats.envMap;
+      nt.sideMat.needsUpdate = true;
+    }
+    this.instanced.instanceMatrix.needsUpdate = true;
+    if (this.instanced.instanceColor) this.instanced.instanceColor.needsUpdate = true;
   }
 
   drawDebug(dbg: DebugContext): void {
     const { ctx, project, rect, fps } = dbg;
     ctx.save();
-    // 깔때기 선분 충돌체
+    // 깔때기 선분 충돌체 (rig 월드 행렬 기준 정밀 일치)
     ctx.strokeStyle = 'rgba(230, 184, 115, 0.85)';
     ctx.lineWidth = 1.5;
     for (const seg of this.funnelSegs) {
-      const a = project(this.pxTo3D(seg.ax), this.pyTo3D(seg.ay), 0);
-      const b = project(this.pxTo3D(seg.bx), this.pyTo3D(seg.by), 0);
+      const a = project(this.pxTo3D(seg.ax), this.pyTo3D(seg.ay), 0, this.rig);
+      const b = project(this.pxTo3D(seg.bx), this.pyTo3D(seg.by), 0, this.rig);
       ctx.beginPath();
       ctx.moveTo(a.x, a.y);
       ctx.lineTo(b.x, b.y);
@@ -783,7 +831,7 @@ export class Act2View implements ActView {
       ctx.lineWidth = 1.6;
       ctx.beginPath();
       for (let k = 0; k < 4; k++) {
-        const p = project(this.pxTo3D(c[k * 2]), this.pyTo3D(c[k * 2 + 1]), nt.zPos);
+        const p = project(this.pxTo3D(c[k * 2]), this.pyTo3D(c[k * 2 + 1]), nt.zPos, this.rig);
         if (k === 0) ctx.moveTo(p.x, p.y);
         else ctx.lineTo(p.x, p.y);
       }
@@ -791,11 +839,12 @@ export class Act2View implements ActView {
       ctx.stroke();
 
       if (b.contactCount > 0) {
-        const p0 = project(this.pxTo3D(b.x), this.pyTo3D(b.y), nt.zPos);
+        const p0 = project(this.pxTo3D(b.x), this.pyTo3D(b.y), nt.zPos, this.rig);
         const p1 = project(
           this.pxTo3D(b.x + clamp(b.loadImpulseX * 0.002, -45, 45)),
           this.pyTo3D(b.y + clamp(b.loadImpulseY * 0.002, -45, 45)),
           nt.zPos,
+          this.rig,
         );
         ctx.strokeStyle = '#F7DCA8';
         ctx.beginPath();
@@ -805,13 +854,14 @@ export class Act2View implements ActView {
       }
     }
 
+    // HUD가 깔때기 상단 림을 덮지 않도록 좌측 하단 여백에 배치
     const lines = [
       `ACT 02 · FUNNEL + OBB RIGID BODIES`,
       `FPS: ${fps.toFixed(0)}  GRAINS: ${this.sys.count}  STEP: ${this.sys.lastStepMs.toFixed(2)}ms`,
       `BLOCKED: ${this.remaining()} / 5  FLOW: ${this.flowRate.toFixed(1)} grains/s`,
       `PASSED TOTAL: ${this.flowed}`,
     ];
-    drawHudBox(ctx, rect.left + 12, rect.top + 12, lines);
+    drawHudBox(ctx, Math.max(12, rect.left + 8), Math.max(66, rect.bottom - 92), lines);
     ctx.restore();
   }
 

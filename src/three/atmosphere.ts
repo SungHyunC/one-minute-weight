@@ -22,9 +22,9 @@ export class GoldDustBokeh {
       pos[i * 3 + 1] = (rnd() - 0.5) * 18;
       pos[i * 3 + 2] = -10 + rnd() * 14; // 깊이 분산 (-10 .. +4)
       seed[i * 3] = rnd() * Math.PI * 2;
-      // 대부분은 아주 작은 금빛 티끌, 소수는 부드러운 대형 보케
+      // 대부분은 아주 작은 금빛 티끌, 소수는 부드러운 보케
       const r = rnd();
-      seed[i * 3 + 1] = r > 0.88 ? 22 + rnd() * 24 : 5 + rnd() * 12;
+      seed[i * 3 + 1] = r > 0.9 ? 15 + rnd() * 14 : 4 + rnd() * 9;
       seed[i * 3 + 2] = rnd();
     }
     geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
@@ -67,12 +67,12 @@ export class GoldDustBokeh {
           float dist = max(2.5, -mvPos.z);
           gl_PointSize = aSeed.y * uPixelRatio * (9.5 / dist);
 
-          // 반짝임(twinkle) + 가장자리 부드러운 페이드
+          // 반짝임(twinkle) + 가장자리 부드러운 페이드 (표준 오름차순 smoothstep)
           float twinkle = 0.58 + 0.42 * sin(uTime * (0.6 + aSeed.z * 0.7) + phase * 2.1);
-          float edgeY = smoothstep(9.0, 6.2, abs(p.y));
-          vAlpha = twinkle * edgeY * (0.14 + depth * 0.24);
+          float edgeY = 1.0 - smoothstep(6.2, 9.0, abs(p.y));
+          vAlpha = twinkle * edgeY * (0.12 + depth * 0.2);
           vTint = aSeed.z;
-          vBokeh = step(18.0, aSeed.y);
+          vBokeh = step(14.5, aSeed.y);
         }
       `,
       fragmentShader: /* glsl */ `
@@ -86,10 +86,10 @@ export class GoldDustBokeh {
           float d = length(uv);
           if (d > 0.5) discard;
 
-          // 작은 티끌은 가우시안 광점, 큰 보케는 가장자리가 살짝 살아있는 렌즈 디스크
-          float soft = exp(-d * d * 11.0);
-          float ring = smoothstep(0.5, 0.36, d) * (0.42 + 0.58 * smoothstep(0.18, 0.38, d));
-          float shape = mix(soft, ring * 0.55, vBokeh);
+          // 작은 티끌은 가우시안 광점, 큰 보케는 부드러운 렌즈 디스크 (표준 오름차순 smoothstep)
+          float soft = exp(-d * d * 11.5);
+          float ring = (1.0 - smoothstep(0.32, 0.5, d)) * (0.45 + 0.55 * smoothstep(0.16, 0.36, d));
+          float shape = mix(soft, ring * 0.42, vBokeh);
 
           vec3 champagne = vec3(0.98, 0.87, 0.66);
           vec3 amber = vec3(0.84, 0.56, 0.27);
@@ -132,9 +132,9 @@ export function createLightBeamMesh(
   bottomRadius: number,
   height: number,
   colorHex = '#F5CE8B',
-  opacity = 0.14,
+  opacity = 0.1,
 ): { mesh: THREE.Mesh; material: THREE.ShaderMaterial } {
-  const geo = new THREE.CylinderGeometry(topRadius, bottomRadius, height, 36, 1, true);
+  const geo = new THREE.CylinderGeometry(topRadius, bottomRadius, height, 64, 1, true);
   const material = new THREE.ShaderMaterial({
     uniforms: {
       uColor: { value: new THREE.Color(colorHex) },
@@ -161,11 +161,12 @@ export function createLightBeamMesh(
       varying vec3 vNormalView;
       varying vec3 vViewPos;
       void main() {
-        // 위쪽은 부드럽게 밝고 아래쪽으로 자연스럽게 퍼지며 사라짐
-        float vertical = smoothstep(0.0, 0.35, vUv.y) * smoothstep(1.0, 0.72, vUv.y);
-        // 실린더 양옆 모서리가 날카롭지 않도록 시선 내적으로 페이드
-        float edge = pow(abs(dot(normalize(vNormalView), normalize(vViewPos))), 1.5);
-        float shimmer = 0.92 + 0.08 * sin(uTime * 0.7 + vUv.x * 12.566);
+        // 위쪽은 부드럽게 밝고 아래쪽으로 자연스럽게 퍼지며 사라짐 (표준 오름차순 smoothstep)
+        float vertical = smoothstep(0.0, 0.42, vUv.y) * (1.0 - smoothstep(0.76, 1.0, vUv.y));
+        // 부드러운 원통 시선 내적으로 삼각 띠 경계 완전 제거
+        float ndotv = clamp(abs(dot(normalize(vNormalView), normalize(vViewPos))), 0.0, 1.0);
+        float edge = pow(ndotv, 2.35);
+        float shimmer = 0.96 + 0.04 * sin(uTime * 0.65);
         float a = vertical * edge * uOpacity * shimmer;
         gl_FragColor = vec4(uColor, a);
       }
@@ -215,8 +216,8 @@ export function createCausticDisc(
         float ring1 = exp(-pow((r - 0.52) * 5.2, 2.0));
         float ring2 = exp(-pow((r - 0.24) * 5.8, 2.0)) * 0.65;
         float core = exp(-r * r * 5.0) * 0.55;
-        float wave = 0.72 + 0.28 * sin(angle * 3.0 + uTime * 0.6) * cos(r * 9.0 - uTime * 0.45);
-        float caustic = (ring1 * wave + ring2 + core) * smoothstep(1.0, 0.3, r);
+        float wave = 0.76 + 0.24 * sin(angle * 3.0 + uTime * 0.6) * cos(r * 9.0 - uTime * 0.45);
+        float caustic = (ring1 * wave + ring2 + core) * (1.0 - smoothstep(0.3, 1.0, r));
 
         gl_FragColor = vec4(uColor * (1.0 + ring1 * 0.4), caustic * uIntensity);
       }

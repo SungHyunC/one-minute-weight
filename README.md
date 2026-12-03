@@ -95,7 +95,7 @@ src/ui/                     topbar · bridges
 | 개발 의존성 | `@types/three` | 0.187.0 | MIT |
 | 개발 의존성 | `vite` | 7.3.8 | MIT |
 | 개발 의존성 | `typescript` | 5.9.3 | Apache-2.0 |
-| 개발 의존성 | `@types/node` | 20.19.0 | MIT |
+| 개발 의존성 | `@types/node` | 20.19.43 | MIT |
 | 글꼴 (CDN) | Pretendard Variable (`orioncactus/pretendard`) | v1.3.9 | SIL OFL 1.1 |
 | 글꼴 (CDN) | JetBrains Mono (`@fontsource/jetbrains-mono`) | 5.2.8 | SIL OFL 1.1 |
 | 프로젝트 코드 | 1분의 무게 (ONE MINUTE) | v2 | MIT |
