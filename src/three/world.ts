@@ -1,5 +1,6 @@
-// 단일 공유 풀스크린 WebGL 3D 무대 + 후처리(UnrealBloomPass + MSAA) + 고정 타임스텝 물리 루프
-// WebGL 컨텍스트 단 1개로 1~4막 3D 물리 조각상과 몽환적 골드 더스트 보케를 60fps로 통합 렌더링한다.
+// 단일 공유 풀스크린 WebGL 3D 무대 + 1/2 해상도 UnrealBloomPass + 대성당 공간 배경 + 고정 타임스텝 물리 루프
+// transmission 멀티패스 0회, DPR 상한 1.5, 엄격한 뷰포트 컬링, 적응형 품질 보호(Adaptive Frame Guard)로
+// 데스크톱·모바일 모두 매끄러운 60fps와 거대 조형물 압도감을 동시에 실현한다.
 
 import * as THREE from 'three';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
@@ -7,7 +8,7 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { MAX_FRAME_DT, MAX_STEPS_PER_FRAME, PHYSICS_DT } from '../core/config';
-import { GoldDustBokeh } from './atmosphere';
+import { CathedralLightShafts, GoldDustBokeh, ObservatoryFloor } from './atmosphere';
 import { createMaterialLibrary, type MaterialLibrary } from './materials';
 import type { ActPointerEvent, ActView } from './types';
 
@@ -19,8 +20,23 @@ interface SlotEntry {
   activeTouchId: number | null;
 }
 
-const CAM_FOV = 38;
+export interface PerfSnapshot {
+  calls: number;
+  triangles: number;
+  dpr: number;
+  qualityTier: number;
+  transmissionMaterials: number;
+  fps: number;
+  avgFrameMs: number;
+  bloomScale: number;
+  visibleActs: number[];
+}
+
+const CAM_FOV = 37;
 const CAM_Z = 14.5;
+/** 영웅적 로우앵글(Heroic Subtle Low-Angle): 거대한 10m급 대성당 조형물을 올려다보는 시선 */
+const BASE_CAM_Y = -0.58;
+const BASE_LOOK_Y = 0.08;
 
 /** THREE.WebGLRenderer 생성 전 콘솔 오류 없이 WebGL 가용 여부를 사전 점검한다 */
 function probeWebGLSupport(): boolean {
@@ -48,36 +64,67 @@ export class World3D {
   private bloomPass: UnrealBloomPass | null = null;
   private scene: THREE.Scene | null = null;
   private camera: THREE.PerspectiveCamera | null = null;
+  /** 슬롯 투영 전용 기준 로우앵글 카메라 (시차/진동과 분리해 안정적 프레이밍 보장) */
+  private baseCam: THREE.PerspectiveCamera | null = null;
   private bokeh: GoldDustBokeh | null = null;
+  private floor: ObservatoryFloor | null = null;
+  private lightShafts: CathedralLightShafts | null = null;
   private trackLight: THREE.PointLight | null = null;
 
   private readonly debugCanvas: HTMLCanvasElement;
   private readonly debugCtx: CanvasRenderingContext2D | null;
   private readonly slots: SlotEntry[] = [];
   private readonly raycaster = new THREE.Raycaster();
+  private readonly layoutRay = new THREE.Raycaster();
   private readonly planeZ0 = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
   private readonly tmpVec = new THREE.Vector3();
+  private readonly tmpVecA = new THREE.Vector3();
+  private readonly tmpVecB = new THREE.Vector3();
   private readonly tmpNdc = new THREE.Vector2();
+  private readonly debugVec = new THREE.Vector3();
 
   private readonly mobile: boolean;
   private dpr = 1;
+  private dprCap = 1.5;
   private width = 1;
   private height = 1;
+  private cachedMaxScroll = 1;
   private running = false;
   private raf = 0;
   private lastTime = 0;
   private acc = 0;
   private elapsed = 0;
   private fps = 60;
+  private avgFrameMs = 16.6;
+  private lastCalls = 0;
+  private lastTriangles = 0;
   private reduced = false;
   private debug = false;
   private contextLost = false;
+
+  // 적응형 품질 보호 (Adaptive Frame Guard: 연속 22ms 초과 시 부드럽게 단계 경감)
+  private qualityTier = 0; // 0: Full(DPR 1.5), 1: Balanced(DPR 1.25), 2: Lite(DPR 1.0)
+  private slowFrameStreak = 0;
+  private bloomScale = 1.0;
 
   // 전역 마우스 시차 (-1..1)
   private ptrNdcX = 0;
   private ptrNdcY = 0;
   private smoothPtrX = 0;
   private smoothPtrY = 0;
+
+  // 시네마틱 카메라 마이크로 임펄스 (2막 슬랩 제거 충격) & 4막 몰입 줌인
+  private impX = 0;
+  private impY = 0;
+  private impZ = 0;
+  private impVx = 0;
+  private impVy = 0;
+  private impVz = 0;
+  private act4FocusTarget = 0;
+  private act4Focus = 0;
+  private auraBoost = 1.0;
+
+  private resizeObserver: ResizeObserver | null = null;
 
   constructor(webglCanvas: HTMLCanvasElement, debugCanvas: HTMLCanvasElement, mobile: boolean) {
     this.mobile = mobile;
@@ -94,54 +141,70 @@ export class World3D {
           powerPreference: 'high-performance',
         });
         renderer.toneMapping = THREE.ACESFilmicToneMapping;
-        renderer.toneMappingExposure = 1.06;
+        renderer.toneMappingExposure = 1.08;
         renderer.outputColorSpace = THREE.SRGBColorSpace;
-        renderer.transmissionResolutionScale = 0.5;
+        renderer.shadowMap.enabled = false;
+        renderer.info.autoReset = false;
         this.renderer = renderer;
 
         const scene = new THREE.Scene();
-        scene.background = new THREE.Color('#08090E');
-        scene.fog = new THREE.FogExp2('#08090E', 0.017);
+        scene.background = new THREE.Color('#07080D');
+        scene.fog = new THREE.FogExp2('#07080D', 0.022);
         this.scene = scene;
 
-        const camera = new THREE.PerspectiveCamera(CAM_FOV, 1, 0.5, 60);
-        camera.position.set(0, 0, CAM_Z);
+        const camera = new THREE.PerspectiveCamera(CAM_FOV, 1, 0.5, 80);
+        camera.position.set(0, BASE_CAM_Y, CAM_Z);
+        camera.lookAt(0, BASE_LOOK_Y, 0);
         this.camera = camera;
 
-        // 절차적 스튜디오 환경맵 & PBR 재질 라이브러리
+        const baseCam = new THREE.PerspectiveCamera(CAM_FOV, 1, 0.5, 80);
+        baseCam.position.set(0, BASE_CAM_Y, CAM_Z);
+        baseCam.lookAt(0, BASE_LOOK_Y, 0);
+        this.baseCam = baseCam;
+
+        // 절차적 스튜디오 환경맵 & 단일 패스 크리스털 PBR 재질 라이브러리
         const mats = createMaterialLibrary(renderer);
         scene.environment = mats.envMap;
         this.mats = mats;
 
-        // 시네마틱 3점 조명 (2막 정면 텍스트 위 반사 핫스폿을 비켜나도록 상·측면 배치)
-        const hemi = new THREE.HemisphereLight('#C4D4F2', '#2A1B0E', 0.52);
+        // 시네마틱 3점 조명 (동적 그림자 OFF, 2막 정면 텍스트 핫스폿 회피)
+        const hemi = new THREE.HemisphereLight('#C6D7F5', '#2B1B0D', 0.56);
         scene.add(hemi);
 
-        const keyLight = new THREE.DirectionalLight('#FFE4B8', 2.25);
-        keyLight.position.set(-7.5, 9.5, 6.5);
+        const keyLight = new THREE.DirectionalLight('#FFE5BC', 2.35);
+        keyLight.position.set(-7.5, 10.5, 6.8);
         scene.add(keyLight);
 
-        const rimLight = new THREE.DirectionalLight('#93AEE5', 1.35);
-        rimLight.position.set(8.0, 4.5, -7.0);
+        const rimLight = new THREE.DirectionalLight('#97B4EA', 1.48);
+        rimLight.position.set(8.2, 4.8, -7.2);
         scene.add(rimLight);
 
-        const warmBack = new THREE.DirectionalLight('#D99B4E', 0.8);
-        warmBack.position.set(-3, -5, -6);
+        const warmBack = new THREE.DirectionalLight('#DF9F50', 0.88);
+        warmBack.position.set(-3, -4.5, -6.5);
         scene.add(warmBack);
 
-        const trackLight = new THREE.PointLight('#F2C278', 1.4, 22, 1.5);
-        trackLight.position.set(2.4, 2.2, 4.2);
+        const trackLight = new THREE.PointLight('#F4C67C', 1.55, 24, 1.45);
+        trackLight.position.set(2.4, 2.2, 4.4);
         scene.add(trackLight);
         this.trackLight = trackLight;
 
-        // 몽환적 3D 골드 더스트 보케 배경 레이어
-        const bokeh = new GoldDustBokeh(mobile ? 100 : 190);
+        // 대성당 천문 바닥 링 (1 draw call) + 사선 신의 빛줄기 (1 draw call)
+        const floor = new ObservatoryFloor();
+        scene.add(floor.mesh);
+        this.floor = floor;
+
+        const lightShafts = new CathedralLightShafts();
+        scene.add(lightShafts.mesh);
+        this.lightShafts = lightShafts;
+
+        // 몽환적 3D 골드 더스트 보케 배경 레이어 (1 draw call)
+        const bokeh = new GoldDustBokeh(mobile ? 85 : 150);
         scene.add(bokeh.points);
         this.bokeh = bokeh;
 
         this.buildComposer();
 
-        // WebGL 컨텍스트 손실·복구 안전 처리 (INVALID_OPERATION 0건 + 황동/유리 반사 완전 복구)
+        // WebGL 컨텍스트 손실·복구 안전 처리 (INVALID_OPERATION 0건 + 환경맵/재질 완전 복구)
         webglCanvas.addEventListener('webglcontextlost', (e) => {
           e.preventDefault();
           this.contextLost = true;
@@ -164,21 +227,31 @@ export class World3D {
 
     this.supported = ok;
     this.resize();
+    this.refreshScrollMetrics();
     window.addEventListener('resize', this.resize, { passive: true });
     window.addEventListener('pointermove', this.onGlobalPointerMove, { passive: true });
+    if (typeof ResizeObserver !== 'undefined') {
+      this.resizeObserver = new ResizeObserver(() => this.refreshScrollMetrics());
+      this.resizeObserver.observe(document.body);
+    }
   }
 
-  /** MSAA WebGL2 오프스크린 타깃 기반 EffectComposer 구축 */
+  private targetBloomStrength(): number {
+    const base = this.reduced ? 0.18 : this.mobile ? 0.28 : 0.34;
+    return base * this.bloomScale;
+  }
+
+  /** 경량 2x MSAA 오프스크린 타깃 + 1/2 해상도 UnrealBloomPass 기반 EffectComposer 구축 */
   private buildComposer(): void {
     if (!this.renderer || !this.scene || !this.camera) return;
     const w = Math.max(1, window.innerWidth);
     const h = Math.max(1, window.innerHeight);
-    const dpr = Math.min(window.devicePixelRatio || 1, this.mobile ? 1.75 : 2);
-    // 하드웨어 WebGL2 데스크톱에서만 제한적 MSAA(4x) 적용, 소프트웨어(SwiftShader)·모바일은 0으로 60fps 보호
+    const dpr = Math.min(window.devicePixelRatio || 1, this.dprCap);
+    // 하드웨어 WebGL2 데스크톱에서만 경량 2x MSAA 적용, 소프트웨어(SwiftShader)·모바일은 0으로 60fps 보호
     const gl = this.renderer.getContext();
     const rendererStr = String(gl.getParameter(gl.RENDERER) ?? '');
     const isSoftware = /swiftshader|llvmpipe|software/i.test(rendererStr);
-    const samples = this.renderer.capabilities.isWebGL2 && !this.mobile && !isSoftware ? 4 : 0;
+    const samples = this.renderer.capabilities.isWebGL2 && !this.mobile && !isSoftware ? 2 : 0;
     const rt = new THREE.WebGLRenderTarget(Math.round(w * dpr), Math.round(h * dpr), {
       type: THREE.HalfFloatType,
       samples,
@@ -189,12 +262,14 @@ export class World3D {
     composer.addPass(new RenderPass(this.scene, this.camera));
     const bloomPass = new UnrealBloomPass(
       new THREE.Vector2(Math.max(1, Math.floor(w * 0.5)), Math.max(1, Math.floor(h * 0.5))),
-      this.reduced ? 0.2 : this.mobile ? 0.3 : 0.36,
-      0.58,
-      0.84,
+      this.targetBloomStrength(),
+      0.56,
+      0.82,
     );
     composer.addPass(bloomPass);
     composer.addPass(new OutputPass());
+    // EffectComposer.setSize 이후에도 블룸 패스를 정확히 1/2 해상도로 동기화
+    bloomPass.setSize(Math.max(1, Math.floor(w * 0.5)), Math.max(1, Math.floor(h * 0.5)));
     this.composer = composer;
     this.bloomPass = bloomPass;
   }
@@ -204,13 +279,11 @@ export class World3D {
     this.contextLost = false;
     delete document.documentElement.dataset.webgl;
 
-    // Three.js 내부 onContextRestored 리스너 이후 새 GL 컨텍스트 위에서 환경맵·컴포저·텍스처를 재구축한다.
     // 죽은 구 컨텍스트 오브젝트에는 dispose()를 호출하지 않아 INVALID_OPERATION 경고를 원천 차단한다.
     const renderer = this.renderer;
     const scene = this.scene;
     const mats = this.mats;
 
-    // Three.js가 내부 transmissionRenderTarget 등을 새 컨텍스트로 깨끗이 재생성하도록 상태 초기화
     this.composer = null;
     this.bloomPass = null;
     const freshEnv = mats.rebuildEnvironment(renderer);
@@ -238,6 +311,30 @@ export class World3D {
     if (this.scene) this.scene.add(view.root);
     view.reduced = this.reduced;
     this.bindStageEvents(entry);
+  }
+
+  /** 2막 슬랩 제거 시 시네마틱 카메라 마이크로 임펄스 부여 */
+  triggerImpulse(strength = 0.08): void {
+    if (this.reduced) return;
+    const s = Math.min(0.16, Math.max(0.02, strength));
+    this.impVy -= s * 3.2;
+    this.impVz += s * 2.0;
+    this.impVx += (Math.random() - 0.5) * s * 1.6;
+  }
+
+  /** 4막 모래시계 뒤집기·카운트다운 중 미세 몰입 줌인 & 대기 오라 강화 */
+  setAct4Focus(focus: number, auraBoost = 1.0): void {
+    this.act4FocusTarget = Math.max(0, Math.min(1, focus));
+    this.auraBoost = Math.max(0.8, Math.min(1.6, auraBoost));
+  }
+
+  /** 카드 패널 토글 등 레이아웃 높이 변경 시 캐시된 스크롤 길이 갱신 */
+  notifyLayoutChange(): void {
+    this.refreshScrollMetrics();
+  }
+
+  private refreshScrollMetrics(): void {
+    this.cachedMaxScroll = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
   }
 
   private bindStageEvents(entry: SlotEntry): void {
@@ -274,9 +371,7 @@ export class World3D {
     const buildEvent = (e: PointerEvent): ActPointerEvent | null =>
       buildEventFromClient(e.clientX, e.clientY, e.pointerId, e.pointerType);
 
-    // 모바일 터치 스크롤 보호 + 슬랩 히트 시 세로 드래그 스크롤 차단:
-    // Chrome에서는 pointerdown 이 touchstart 보다 먼저 발사되어 슬랩이 이미 held/captured 상태가 되므로,
-    // capturedPointerId >= 0 또는 hitTestTouch 적중 시에만 non-passive preventDefault()로 세로 스크롤을 차단한다!
+    // 모바일 터치 스크롤 보호 + 슬랩 히트 시 세로 드래그 스크롤 차단
     if (view.hitTestTouch) {
       el.addEventListener(
         'touchstart',
@@ -393,15 +488,49 @@ export class World3D {
     this.ptrNdcY = (e.clientY / Math.max(1, this.height)) * 2 - 1;
   };
 
-  resize = (): void => {
-    this.width = Math.max(1, window.innerWidth);
-    this.height = Math.max(1, window.innerHeight);
-    this.dpr = Math.min(window.devicePixelRatio || 1, this.mobile ? 1.75 : 2);
-
-    if (this.camera) {
-      this.camera.aspect = this.width / this.height;
-      this.camera.updateProjectionMatrix();
+  /** 적응형 품질 보호: 프레임 시간이 연속 22ms를 넘으면 DPR/블룸/보케를 부드럽게 경감한다 */
+  private checkAdaptiveGuard(rawFrameMs: number): void {
+    if (this.reduced || this.elapsed < 1.2 || rawFrameMs > 150) {
+      this.slowFrameStreak = 0;
+      return;
     }
+    if (rawFrameMs > 22) {
+      this.slowFrameStreak++;
+      if (this.qualityTier === 0 && this.slowFrameStreak >= 18) {
+        this.applyQualityTier(1);
+        this.slowFrameStreak = 0;
+      } else if (this.qualityTier === 1 && this.slowFrameStreak >= 24) {
+        this.applyQualityTier(2);
+        this.slowFrameStreak = 0;
+      }
+    } else if (this.slowFrameStreak > 0) {
+      this.slowFrameStreak = Math.max(0, this.slowFrameStreak - 1);
+    }
+  }
+
+  private applyQualityTier(tier: number): void {
+    this.qualityTier = tier;
+    if (tier === 0) {
+      this.dprCap = 1.5;
+      this.bloomScale = 1.0;
+      this.bokeh?.setDensityFactor(1.0);
+    } else if (tier === 1) {
+      this.dprCap = 1.25;
+      this.bloomScale = 0.68;
+      this.bokeh?.setDensityFactor(0.65);
+    } else {
+      this.dprCap = 1.0;
+      this.bloomScale = 0.42;
+      this.bokeh?.setDensityFactor(0.4);
+    }
+    if (this.bloomPass) {
+      this.bloomPass.strength = this.targetBloomStrength();
+    }
+    this.applyRendererSize();
+  }
+
+  private applyRendererSize(): void {
+    this.dpr = Math.min(window.devicePixelRatio || 1, this.dprCap);
     if (this.renderer && !this.contextLost) {
       this.renderer.setPixelRatio(this.dpr);
       this.renderer.setSize(this.width, this.height, false);
@@ -413,16 +542,40 @@ export class World3D {
     if (this.bloomPass && !this.contextLost) {
       this.bloomPass.setSize(Math.max(1, Math.floor(this.width * 0.5)), Math.max(1, Math.floor(this.height * 0.5)));
     }
-
     this.debugCanvas.width = Math.round(this.width * this.dpr);
     this.debugCanvas.height = Math.round(this.height * this.dpr);
+  }
+
+  resize = (): void => {
+    this.width = Math.max(1, window.innerWidth);
+    this.height = Math.max(1, window.innerHeight);
+
+    const aspect = this.width / this.height;
+    if (this.camera) {
+      this.camera.aspect = aspect;
+      this.camera.updateProjectionMatrix();
+    }
+    if (this.baseCam) {
+      this.baseCam.aspect = aspect;
+      this.baseCam.position.set(0, BASE_CAM_Y, CAM_Z);
+      this.baseCam.lookAt(0, BASE_LOOK_Y, 0);
+      this.baseCam.updateProjectionMatrix();
+      this.baseCam.updateMatrixWorld(true);
+    }
+    this.applyRendererSize();
+    this.refreshScrollMetrics();
   };
 
   setReduced(on: boolean): void {
     this.reduced = on;
     for (const s of this.slots) s.view.reduced = on;
+    if (on) {
+      this.impX = this.impY = this.impZ = 0;
+      this.impVx = this.impVy = this.impVz = 0;
+      this.act4Focus = 0;
+    }
     if (this.bloomPass) {
-      this.bloomPass.strength = on ? 0.2 : this.mobile ? 0.3 : 0.36;
+      this.bloomPass.strength = this.targetBloomStrength();
     }
     this.renderOnce();
   }
@@ -450,26 +603,37 @@ export class World3D {
     }
   }
 
+  /** NDC 좌표를 기준 로우앵글 카메라로 z=0 평면에 정밀 투영한다 */
+  private projectNdcToZ0(ndcX: number, ndcY: number, out: THREE.Vector3): boolean {
+    if (!this.baseCam) return false;
+    this.tmpNdc.set(ndcX, ndcY);
+    this.layoutRay.setFromCamera(this.tmpNdc, this.baseCam);
+    return this.layoutRay.ray.intersectPlane(this.planeZ0, out) !== null;
+  }
+
   renderOnce(): void {
-    if (!this.supported || this.contextLost) return;
+    if (!this.supported || this.contextLost || !this.renderer) return;
     this.layoutSlots();
+    this.updateCameraPose(0);
     for (const s of this.slots) {
       if (s.view.visible) {
-        s.view.sync(this.elapsed, 1 / 60, this.smoothPtrX, this.smoothPtrY);
+        s.view.sync(this.reduced ? 0 : this.elapsed, 1 / 60, this.smoothPtrX, this.smoothPtrY);
         if (this.camera && s.view.enforceSlotBounds) {
           s.view.enforceSlotBounds(this.camera, this.width, this.height, s.rect);
         }
       }
     }
+    this.renderer.info.reset();
     this.composer?.render();
+    this.lastCalls = this.renderer.info.render.calls;
+    this.lastTriangles = this.renderer.info.render.triangles;
     if (this.debug) this.renderDebugOverlay();
   }
 
   private layoutSlots(): void {
-    if (!this.camera) return;
-    const visH = 2 * CAM_Z * Math.tan(THREE.MathUtils.degToRad(CAM_FOV * 0.5));
-    const visW = visH * (this.width / this.height);
-    const pad = 160;
+    if (!this.baseCam) return;
+    // 엄격한 뷰포트 컬링: 화면 밖 50px 이상 벗어난 막은 물리·행렬 업로드를 완전히 건너뛴다
+    const pad = 50;
 
     let bestActDist = Infinity;
     let focusX = 0;
@@ -483,13 +647,32 @@ export class World3D {
       s.view.root.visible = vis;
       if (!vis) continue;
 
-      const cxWorld = ((r.left + r.width * 0.5) / this.width - 0.5) * visW;
-      const cyWorld = (0.5 - (r.top + r.height * 0.5) / this.height) * visH;
-      const slotW = (r.width / this.width) * visW;
-      const slotH = (r.height / this.height) * visH;
+      const cxNdc = ((r.left + r.width * 0.5) / this.width) * 2 - 1;
+      const cyNdc = -((r.top + r.height * 0.5) / this.height) * 2 + 1;
+      const lNdc = (r.left / this.width) * 2 - 1;
+      const rNdc = (r.right / this.width) * 2 - 1;
+      const tNdc = -(r.top / this.height) * 2 + 1;
+      const bNdc = -(r.bottom / this.height) * 2 + 1;
+
+      this.projectNdcToZ0(cxNdc, cyNdc, this.tmpVec);
+      const cxWorld = this.tmpVec.x;
+      const cyWorld = this.tmpVec.y;
+
+      this.projectNdcToZ0(lNdc, cyNdc, this.tmpVecA);
+      this.projectNdcToZ0(rNdc, cyNdc, this.tmpVecB);
+      const slotW = Math.abs(this.tmpVecB.x - this.tmpVecA.x);
+
+      this.projectNdcToZ0(cxNdc, tNdc, this.tmpVecA);
+      this.projectNdcToZ0(cxNdc, bNdc, this.tmpVecB);
+      const slotH = Math.abs(this.tmpVecA.y - this.tmpVecB.y);
 
       const scale = Math.min(slotW / s.view.boundsW, slotH / s.view.boundsH) * 0.96;
-      s.view.root.position.set(cxWorld, cyWorld, 0);
+
+      // 시네마틱 스크롤 포커스 인: 화면 중앙으로 진입할수록 묵직하게 전경(z=0)으로 다가옴
+      const distNorm = (r.top + r.height * 0.5 - this.height * 0.5) / Math.max(1, this.height);
+      const focusZ = this.reduced ? 0 : -Math.min(1.25, distNorm * distNorm * 1.75);
+
+      s.view.root.position.set(cxWorld, cyWorld, focusZ);
       s.view.root.scale.setScalar(Math.max(0.05, scale));
 
       const distCenter = Math.abs(r.top + r.height * 0.5 - this.height * 0.5);
@@ -501,10 +684,37 @@ export class World3D {
     }
 
     if (this.trackLight && bestActDist < Infinity) {
-      // 슬랩 정면 중앙 반사 핫스폿을 피하도록 우상측으로 오프셋
       this.trackLight.position.x += (focusX + 2.2 - this.trackLight.position.x) * 0.08;
-      this.trackLight.position.y += (focusY + 2.4 - this.trackLight.position.y) * 0.08;
+      this.trackLight.position.y += (focusY + 2.5 - this.trackLight.position.y) * 0.08;
     }
+  }
+
+  private updateCameraPose(frameDt: number): void {
+    if (!this.camera) return;
+    if (!this.reduced && frameDt > 0) {
+      // 마이크로 임펄스 스프링 감쇠
+      const k = 150;
+      const d = 18;
+      this.impVx += (-k * this.impX - d * this.impVx) * frameDt;
+      this.impVy += (-k * this.impY - d * this.impVy) * frameDt;
+      this.impVz += (-k * this.impZ - d * this.impVz) * frameDt;
+      this.impX += this.impVx * frameDt;
+      this.impY += this.impVy * frameDt;
+      this.impZ += this.impVz * frameDt;
+      if (Math.abs(this.impX) + Math.abs(this.impY) + Math.abs(this.impZ) < 1e-4) {
+        this.impX = this.impY = this.impZ = 0;
+      }
+      // 4막 몰입 줌인 보간
+      const zLerp = Math.min(1, frameDt * 3.2);
+      this.act4Focus += (this.act4FocusTarget - this.act4Focus) * zLerp;
+    }
+
+    const camX = this.reduced ? 0 : this.smoothPtrX * 0.24 + this.impX;
+    const camY = BASE_CAM_Y + (this.reduced ? 0 : -this.smoothPtrY * 0.14 + this.impY);
+    const zoomAmount = this.reduced ? 0 : this.act4Focus * (this.mobile ? 0.24 : 0.45);
+    const camZ = CAM_Z - zoomAmount + (this.reduced ? 0 : this.impZ);
+    this.camera.position.set(camX, camY, camZ);
+    this.camera.lookAt(camX * 0.12, BASE_LOOK_Y + (this.reduced ? 0 : this.impY * 0.35), 0);
   }
 
   private tick = (now: number): void => {
@@ -513,13 +723,19 @@ export class World3D {
 
     const rawDt = Math.max(0, (now - this.lastTime) / 1000);
     this.lastTime = now;
+    const rawMs = rawDt * 1000;
     const frameDt = Math.min(rawDt, MAX_FRAME_DT);
     if (rawDt > 0.001) {
       this.fps = this.fps * 0.9 + Math.min(120, 1 / rawDt) * 0.1;
+      if (rawMs < 150) {
+        this.avgFrameMs = this.avgFrameMs * 0.9 + rawMs * 0.1;
+      }
     }
     if (!this.reduced) {
       this.elapsed += frameDt;
     }
+
+    this.checkAdaptiveGuard(rawMs);
 
     const pLerp = Math.min(1, frameDt * 4.5);
     this.smoothPtrX += (this.ptrNdcX - this.smoothPtrX) * pLerp;
@@ -527,6 +743,7 @@ export class World3D {
 
     this.layoutSlots();
 
+    // 화면에 보이는 막(1~2개)만 고정 타임스텝 물리 연산
     this.acc = Math.min(this.acc + frameDt, PHYSICS_DT * MAX_STEPS_PER_FRAME);
     let steps = 0;
     while (this.acc >= PHYSICS_DT && steps < MAX_STEPS_PER_FRAME) {
@@ -537,37 +754,37 @@ export class World3D {
       steps++;
     }
 
-    if (this.camera) {
-      const camX = this.reduced ? 0 : this.smoothPtrX * 0.25;
-      const camY = this.reduced ? 0 : -this.smoothPtrY * 0.16;
-      this.camera.position.set(camX, camY, CAM_Z);
-      this.camera.lookAt(0, 0, 0);
-    }
+    this.updateCameraPose(frameDt);
 
+    const scrollNorm = Math.min(1, Math.max(0, window.scrollY / this.cachedMaxScroll));
+    const tVisual = this.reduced ? 0 : this.elapsed;
+    const ptrX = this.reduced ? 0 : this.smoothPtrX;
+    const ptrY = this.reduced ? 0 : this.smoothPtrY;
+
+    if (this.floor) {
+      this.floor.update(tVisual, scrollNorm, 0.92 + this.act4Focus * 0.25);
+    }
+    if (this.lightShafts) {
+      this.lightShafts.update(tVisual, ptrX, this.auraBoost);
+    }
     if (this.bokeh) {
-      const maxScroll = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
-      const scrollNorm = window.scrollY / maxScroll;
-      this.bokeh.update(
-        this.reduced ? 0 : this.elapsed,
-        scrollNorm,
-        this.reduced ? 0 : this.smoothPtrX,
-        this.reduced ? 0 : this.smoothPtrY,
-        0.55 + scrollNorm * 0.35,
-        this.dpr,
-      );
+      this.bokeh.update(tVisual, scrollNorm, ptrX, ptrY, 0.55 + scrollNorm * 0.35, this.dpr);
     }
 
     for (const s of this.slots) {
       if (s.view.visible) {
-        s.view.sync(this.reduced ? 0 : this.elapsed, frameDt, this.smoothPtrX, this.smoothPtrY);
+        s.view.sync(tVisual, frameDt, this.smoothPtrX, this.smoothPtrY);
         if (this.camera && s.view.enforceSlotBounds) {
           s.view.enforceSlotBounds(this.camera, this.width, this.height, s.rect);
         }
       }
     }
 
-    if (this.supported && this.composer) {
+    if (this.supported && this.composer && this.renderer) {
+      this.renderer.info.reset();
       this.composer.render();
+      this.lastCalls = this.renderer.info.render.calls;
+      this.lastTriangles = this.renderer.info.render.triangles;
     }
 
     if (this.debug) {
@@ -584,7 +801,7 @@ export class World3D {
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     ctx.clearRect(0, 0, this.width, this.height);
 
-    const v = new THREE.Vector3();
+    const v = this.debugVec;
     for (const s of this.slots) {
       if (!s.view.visible) continue;
       s.view.root.updateMatrixWorld(true);
@@ -602,6 +819,8 @@ export class World3D {
         project,
         rect: s.rect,
         fps: this.fps,
+        calls: this.lastCalls,
+        triangles: this.lastTriangles,
       });
     }
   }
@@ -612,5 +831,33 @@ export class World3D {
       if (s.view.visible) sum += s.view.activity();
     }
     return Math.min(1, sum);
+  }
+
+  /** 성능·드로우콜·transmission 패스 0 검증용 읽기 전용 스냅샷 */
+  getPerfSnapshot(): PerfSnapshot {
+    let transmissionMaterials = 0;
+    if (this.scene) {
+      this.scene.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+          for (const m of mats) {
+            if (m instanceof THREE.MeshPhysicalMaterial && m.transmission > 0) {
+              transmissionMaterials++;
+            }
+          }
+        }
+      });
+    }
+    return {
+      calls: this.lastCalls,
+      triangles: this.lastTriangles,
+      dpr: this.dpr,
+      qualityTier: this.qualityTier,
+      transmissionMaterials,
+      fps: Math.round(this.fps * 10) / 10,
+      avgFrameMs: Math.round(this.avgFrameMs * 100) / 100,
+      bloomScale: this.bloomScale,
+      visibleActs: this.slots.filter((s) => s.view.visible).map((s) => s.view.id),
+    };
   }
 }

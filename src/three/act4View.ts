@@ -14,8 +14,9 @@ import {
 import { clamp, easeInOutCubic, rand, TAU } from '../core/util';
 import { FLAG_RELEASED, GrainSystem, randomGrain } from '../physics/grains';
 import { HourglassShape } from '../physics/hourglass';
-import { createCausticDisc, createLightBeamMesh } from './atmosphere';
+import { createCausticDisc, createLightBeamMesh, createPulseRing } from './atmosphere';
 import type { MaterialLibrary } from './materials';
+import { createSandInstancedMesh, writeSandInstance } from './sandMesh';
 import { drawHudBox } from './act1View';
 import type { ActPointerEvent, ActView, DebugContext } from './types';
 
@@ -42,9 +43,9 @@ const PX_TO_3D = 0.0155; // 전체 높이 약 4.4 3D units (프레임 포함 약
 export class Act4View implements ActView {
   readonly id = 4;
   readonly root = new THREE.Group();
-  // 180° 회전 외접원까지 여유 확보 → 데스크톱/모바일/동적 리사이즈 시 0px 잘림
-  readonly boundsW = 5.4;
-  readonly boundsH = 5.8;
+  // 대성당급 압도적 모래시계 스케일 + 180° 회전 외접원 안전 여유 → 데스크톱/모바일/동적 리사이즈 시 0px 잘림
+  readonly boundsW = 5.3;
+  readonly boundsH = 5.65;
   visible = false;
   reduced = false;
 
@@ -64,6 +65,7 @@ export class Act4View implements ActView {
 
   onPhase: ((phase: HourglassPhase) => void) | null = null;
   onComplete: (() => void) | null = null;
+  onFocusChange: ((focus: number, auraBoost: number) => void) | null = null;
 
   private readonly mats: MaterialLibrary;
   private readonly outerRig = new THREE.Group(); // 시차·검사 기울임·부유
@@ -74,8 +76,10 @@ export class Act4View implements ActView {
   private readonly streamMat: THREE.ShaderMaterial;
   private readonly causticMat: THREE.ShaderMaterial;
   private readonly auraBeamMat: THREE.ShaderMaterial;
+  private readonly waveMesh: THREE.Mesh;
+  private readonly waveMat: THREE.ShaderMaterial;
+  private waveProgress = 1.0;
   private readonly warmLight: THREE.PointLight;
-  private readonly dummy = new THREE.Object3D();
 
   /** 유리 회전각 (rad, 2D 물리 중력 회전과 1:1 동기화) */
   private angle = 0;
@@ -126,15 +130,8 @@ export class Act4View implements ActView {
     // 1) 3D 이중 곡면 붕규산 유리구 + 브러시드 황동 건축 프레임
     this.buildHourglassMasterpiece();
 
-    // 2) 1,200알 3D 석영 금빛 규사 InstancedMesh (모래시계 본체 내부에 부착되어 함께 180° 회전!)
-    const grainGeo = new THREE.OctahedronGeometry(1, 0);
-    this.instanced = new THREE.InstancedMesh(grainGeo, mats.sand, GRAINS_PER_MINUTE);
-    this.instanced.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    this.instanced.count = 0;
-    this.instanced.frustumCulled = false;
-    const initCol = new THREE.Color('#E6B873');
-    for (let i = 0; i < GRAINS_PER_MINUTE; i++) this.instanced.setColorAt(i, initCol);
-    if (this.instanced.instanceColor) this.instanced.instanceColor.needsUpdate = true;
+    // 2) 1,200알 3D 석영 금빛 규사 InstancedMesh (저폴리 8면체 + Float32Array 직접 쓰기)
+    this.instanced = createSandInstancedMesh(mats.sand, GRAINS_PER_MINUTE);
     this.spinner.add(this.instanced);
 
     // 3) 목을 통과하는 가느다란 황금빛 연속 모래 실줄기 글로우 (실제 목 통과 유량에 연동, 표준 오름차순 smoothstep)
@@ -173,22 +170,30 @@ export class Act4View implements ActView {
     this.streamMesh.position.set(0, -streamH * 0.5, 0);
     this.outerRig.add(this.streamMesh);
 
-    // 4) 모래시계 주위의 절제된 황금 후광 (유리 중심부가 흐려지지 않도록 낮은 불투명도 유지)
-    const aura = createLightBeamMesh(1.25, 1.85, 5.0, '#F5CE88', 0.042);
-    aura.mesh.position.set(0, 0.1, -0.55);
+    // 4) 모래시계 주위의 몽환적 황금빛 오라 (60초 진행도에 따라 서서히 깊어짐)
+    const aura = createLightBeamMesh(1.38, 2.08, 5.8, '#F5CE88', 0.052);
+    aura.mesh.position.set(0, 0.12, -0.58);
     this.auraBeamMat = aura.material;
     this.root.add(aura.mesh);
 
-    this.warmLight = new THREE.PointLight('#F2C174', 0.9, 7.2, 1.8);
-    this.warmLight.position.set(0.4, 0.25, 1.4);
+    // 4b) 1,200/1,200알 완주 순간 잔잔하게 퍼지는 황홀한 황금빛 파동 링
+    const wave = createPulseRing(3.2, '#F7DCA8');
+    this.waveMesh = wave.mesh;
+    this.waveMat = wave.material;
+    this.waveMesh.position.set(0, 0, -0.45);
+    this.waveMesh.renderOrder = -2;
+    this.root.add(this.waveMesh);
+
+    this.warmLight = new THREE.PointLight('#F2C174', 1.05, 8.2, 1.7);
+    this.warmLight.position.set(0.4, 0.25, 1.5);
     this.root.add(this.warmLight);
 
     // 5) 바닥 흑요석 유리 커스틱 반사 원판
     const baseY = -(GLASS_H * PX_TO_3D + 0.36);
-    const caustic = createCausticDisc(2.25, '#F0C074');
+    const caustic = createCausticDisc(2.55, '#F0C074');
     caustic.mesh.position.set(0, baseY, 0);
     this.causticMat = caustic.material;
-    this.causticMat.uniforms.uIntensity.value = 0.44;
+    this.causticMat.uniforms.uIntensity.value = 0.46;
     this.root.add(caustic.mesh);
   }
 
@@ -260,9 +265,15 @@ export class Act4View implements ActView {
     }
 
     // 3) 3개의 슬림한 브러시드 황동 건축 기둥 (정면 모래 흐름을 가리지 않는 30° / 150° / 270° 배치)
+    // 9개 기둥 칼라를 단일 InstancedMesh로 통합해 드로우콜 8개 절감
     const pillarR = capR - 0.13;
     const pillarH = (H3 + 0.12) * 2;
     const angles = [Math.PI / 6, (5 * Math.PI) / 6, (3 * Math.PI) / 2];
+    const collarGeo = new THREE.TorusGeometry(0.052, 0.015, 10, 18);
+    const collarMesh = new THREE.InstancedMesh(collarGeo, this.mats.brassDark, 9);
+    const tmp = new THREE.Object3D();
+    let collarIdx = 0;
+
     for (const a of angles) {
       const px = Math.cos(a) * pillarR;
       const pz = Math.sin(a) * pillarR;
@@ -270,14 +281,16 @@ export class Act4View implements ActView {
       pillar.position.set(px, 0, pz);
       this.spinner.add(pillar);
 
-      // 기둥 상·하·중앙 미세 칼라 장식
       for (const cy of [-H3 * 0.95, 0, H3 * 0.95]) {
-        const collar = new THREE.Mesh(new THREE.TorusGeometry(0.052, 0.015, 10, 20), this.mats.brassDark);
-        collar.rotation.x = Math.PI / 2;
-        collar.position.set(px, cy, pz);
-        this.spinner.add(collar);
+        tmp.position.set(px, cy, pz);
+        tmp.rotation.set(Math.PI / 2, 0, 0);
+        tmp.scale.set(1, 1, 1);
+        tmp.updateMatrix();
+        collarMesh.setMatrixAt(collarIdx++, tmp.matrix);
       }
     }
+    collarMesh.instanceMatrix.needsUpdate = true;
+    this.spinner.add(collarMesh);
   }
 
   prewarm(): void {
@@ -355,6 +368,9 @@ export class Act4View implements ActView {
     this.crossedNeck.fill(0);
     this.flowBins.fill(0);
     this.flowBin = 0;
+    this.waveProgress = 1.0;
+    this.waveMesh.visible = false;
+    this.onFocusChange?.(0, 1.0);
     this.flowSum = 0;
     this.neckFlowRate = 0;
     for (let i = 0; i < this.sys.count; i++) {
@@ -582,6 +598,12 @@ export class Act4View implements ActView {
       }
       if (this.passed >= GRAINS_PER_MINUTE) {
         this.neckFlowRate = 0;
+        if (!this.reduced) {
+          this.waveProgress = 0;
+          this.waveMat.uniforms.uProgress.value = 0;
+          this.waveMat.uniforms.uIntensity.value = 0.42;
+          this.waveMesh.visible = true;
+        }
         this.setPhase('done');
         this.onComplete?.();
       }
@@ -602,26 +624,47 @@ export class Act4View implements ActView {
     this.inspectYaw += (baseYaw - this.inspectYaw) * lerp;
     this.inspectPitch += (basePitch - this.inspectPitch) * lerp;
 
-    // 뒤집기 중 공중 부유 + 우아한 3D 입체 틸트
+    // 뒤집기 중 공중 부유 + 우아한 3D 입체 틸트 (슬롯 경계 안전 범위 내 유지)
     const flipArc = this.phase === 'flipping' ? Math.sin(Math.PI * clamp(this.flipT, 0, 1)) : 0;
-    const floatY = this.reduced ? 0 : Math.sin(elapsed * 1.05) * 0.045 + flipArc * 0.34;
-    const flipTiltX = flipArc * 0.26;
-    const flipTiltY = flipArc * 0.32;
+    const floatY = this.reduced ? 0 : Math.sin(elapsed * 1.05) * 0.035 + flipArc * 0.14;
+    const flipTiltX = flipArc * 0.22;
+    const flipTiltY = flipArc * 0.28;
 
-    this.outerRig.position.set(this.ox * PX_TO_3D * 0.6, floatY - this.oy * PX_TO_3D * 0.6, flipArc * 0.35);
+    this.outerRig.position.set(this.ox * PX_TO_3D * 0.6, floatY - this.oy * PX_TO_3D * 0.6, flipArc * 0.18);
     this.outerRig.rotation.set(this.inspectPitch + flipTiltX, this.inspectYaw + flipTiltY, 0);
 
     // 모래시계 본체 Z축 180° 회전 (물리 중력 각도와 1:1 일치!)
     this.spinner.rotation.z = -this.angle;
 
-    // 1분 진행도에 따라 절제된 황금 후광이 은은하게 깊어짐 (유리·모래 입체 대비 보존)
+    // 1분 진행도에 따라 몽환적 황금 오라와 대성당 몰입 줌인이 서서히 깊어짐 (유리 내부 모래 대비 보존)
     const prog = this.phase === 'done' ? 1 : this.phase === 'running' ? clamp(this.sandTime / 60, 0, 1) : 0.12;
     const tVisual = this.reduced ? 0 : elapsed;
     this.auraBeamMat.uniforms.uTime.value = tVisual;
-    this.auraBeamMat.uniforms.uOpacity.value = 0.032 + prog * 0.044;
+    this.auraBeamMat.uniforms.uOpacity.value = 0.036 + prog * 0.042;
     this.causticMat.uniforms.uTime.value = tVisual;
-    this.causticMat.uniforms.uIntensity.value = 0.32 + prog * 0.24;
-    this.warmLight.intensity = 0.85 + prog * 0.62;
+    this.causticMat.uniforms.uIntensity.value = 0.34 + prog * 0.26;
+    this.warmLight.intensity = 0.9 + prog * 0.55;
+
+    // 뒤집기 중 100% 줌인, 카운트다운 중 서서히 깊어지는 몰입 프레이밍
+    const focusVal =
+      this.phase === 'flipping'
+        ? 0.55 + flipArc * 0.45
+        : this.phase === 'running'
+          ? 0.45 + prog * 0.35
+          : this.phase === 'done'
+            ? 0.65
+            : 0;
+    this.onFocusChange?.(focusVal, 1.0 + prog * 0.42);
+
+    // 1,200/1,200알 완주 순간의 잔잔하고 황홀한 황금빛 파동 애니메이션
+    if (!this.reduced && this.waveProgress < 1.0) {
+      this.waveProgress = Math.min(1.0, this.waveProgress + frameDt * 0.52);
+      this.waveMat.uniforms.uProgress.value = this.waveProgress;
+      if (this.waveProgress >= 1.0) {
+        this.waveMat.uniforms.uIntensity.value = 0;
+        this.waveMesh.visible = false;
+      }
+    }
 
     // 가느다란 황금빛 실줄기 밝기를 실제 목 통과 유량(neckFlowRate)에 직접 연동 (입자열보다 과하지 않게 절제)
     const flowNorm = clamp(this.neckFlowRate / (this.speed === 5 ? 95 : 22), 0, 1);
@@ -631,7 +674,7 @@ export class Act4View implements ActView {
     this.streamMat.uniforms.uTime.value = tVisual;
     this.streamMesh.visible = (this.streamMat.uniforms.uOpacity.value as number) > 0.008;
 
-    // 1,200알 3D 석영 금빛 규사 InstancedMesh 동기화 (원형 유리구 내부 3D 볼륨 채움!)
+    // 1,200알 3D 석영 금빛 규사 InstancedMesh 동기화 (Float32Array 직접 기록 — GC 0회)
     const n = this.sys.count;
     const X = this.sys.x;
     const Y = this.sys.y;
@@ -639,8 +682,10 @@ export class Act4View implements ActView {
     const C = this.sys.color;
     const ZS = this.sys.zSeed;
     const RS = this.sys.rotSeed;
-    const palette = this.mats.sandColors;
-    const dummy = this.dummy;
+    const paletteRgb = this.mats.sandPaletteRgb;
+    const maxTone = this.mats.sandColors.length - 1;
+    const matArr = this.instanced.instanceMatrix.array as Float32Array;
+    const colArr = this.instanced.instanceColor!.array as Float32Array;
 
     for (let i = 0; i < n; i++) {
       const px = X[i];
@@ -648,25 +693,30 @@ export class Act4View implements ActView {
       const r = R[i];
       const hw = Math.max(0.5, this.shape.halfWidth(Math.abs(py)) - r);
       const zAvailPx = Math.sqrt(Math.max(0, hw * hw - px * px));
-      // 원형 유리구 내벽 안쪽으로 꽉 차는 진짜 3D 부피감
       const wz = ZS[i] * zAvailPx * PX_TO_3D * 0.78;
       const wx = px * PX_TO_3D;
       const wy = -py * PX_TO_3D;
 
       const s = r * PX_TO_3D * 1.52;
-      dummy.position.set(wx, wy, wz);
-      const rot = RS[i];
-      dummy.rotation.set(rot, rot * 1.41, rot * 0.67);
-      dummy.scale.set(s * 1.08, s * 0.96, s * 1.04);
-      dummy.updateMatrix();
-      this.instanced.setMatrixAt(i, dummy.matrix);
-
       const tone = C[i] & 15;
-      this.instanced.setColorAt(i, palette[Math.min(palette.length - 1, tone)]);
+      writeSandInstance(
+        matArr,
+        colArr,
+        i,
+        wx,
+        wy,
+        wz,
+        s * 1.08,
+        s * 0.96,
+        s * 1.04,
+        RS[i],
+        paletteRgb,
+        tone > maxTone ? maxTone : tone,
+      );
     }
     this.instanced.count = n;
     this.instanced.instanceMatrix.needsUpdate = true;
-    if (this.instanced.instanceColor) this.instanced.instanceColor.needsUpdate = true;
+    this.instanced.instanceColor!.needsUpdate = true;
   }
 
   activity(): number {
@@ -798,6 +848,9 @@ export class Act4View implements ActView {
     this.crossedNeck.fill(0);
     this.flowBins.fill(0);
     this.flowBin = 0;
+    this.waveProgress = 1.0;
+    this.waveMesh.visible = false;
+    this.onFocusChange?.(0, 1.0);
     this.flowSum = 0;
     this.neckFlowRate = 0;
     if (this.initialized) this.fillBulb(1);
@@ -810,6 +863,7 @@ export class Act4View implements ActView {
     this.streamMat.dispose();
     this.causticMat.dispose();
     this.auraBeamMat.dispose();
+    this.waveMat.dispose();
     this.root.traverse((obj) => {
       if (obj instanceof THREE.Mesh && obj !== this.instanced && obj !== this.streamMesh) {
         obj.geometry.dispose();

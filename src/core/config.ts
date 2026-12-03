@@ -70,7 +70,7 @@ export function detectTier(): DeviceTier {
   const narrow = window.innerWidth < 760;
   return {
     mobile: coarse || narrow,
-    dpr: Math.min(window.devicePixelRatio || 1, 2),
+    dpr: Math.min(window.devicePixelRatio || 1, 1.5),
   };
 }
 

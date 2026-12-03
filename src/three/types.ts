@@ -9,6 +9,8 @@ export interface DebugContext {
   /** 스테이지 화면 영역 (CSS px) */
   rect: DOMRect;
   fps: number;
+  calls: number;
+  triangles: number;
 }
 
 export interface ActPointerEvent {

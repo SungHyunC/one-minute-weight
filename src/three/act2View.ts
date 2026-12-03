@@ -11,8 +11,9 @@ import { clamp, rand } from '../core/util';
 import { GrainSystem, randomGrain } from '../physics/grains';
 import { RigidBox, type BoxState } from '../physics/rigidBody';
 import { makeSegment, type Segment } from '../physics/segment';
-import { SparkleDust3D } from './atmosphere';
+import { createPulseRing, SparkleDust3D } from './atmosphere';
 import { createNoticeSlabTexture, type MaterialLibrary } from './materials';
+import { createSandInstancedMesh, writeSandInstance } from './sandMesh';
 import { drawHudBox } from './act1View';
 import type { ActPointerEvent, ActView, DebugContext } from './types';
 
@@ -54,6 +55,8 @@ interface Notice3D {
   hitMesh: THREE.Mesh;
   frontMat: THREE.MeshPhysicalMaterial;
   sideMat: THREE.MeshPhysicalMaterial;
+  ledMat: THREE.MeshStandardMaterial;
+  trimMat: THREE.MeshStandardMaterial;
   tex: THREE.CanvasTexture;
   /** 3D 메시 절반 크기 (슬롯 투영 바운딩 박스 8개 코너 정점 검사용) */
   hw3: number;
@@ -77,8 +80,8 @@ interface Notice3D {
 export class Act2View implements ActView {
   readonly id = 2;
   readonly root = new THREE.Group();
-  readonly boundsW = 6.2;
-  readonly boundsH = 6.0;
+  readonly boundsW = 5.5;
+  readonly boundsH = 5.35;
   visible = false;
   reduced = false;
 
@@ -87,8 +90,10 @@ export class Act2View implements ActView {
   private readonly rig = new THREE.Group();
   private readonly instanced: THREE.InstancedMesh;
   private readonly dust: SparkleDust3D;
+  private readonly pulseMesh: THREE.Mesh;
+  private readonly pulseMat: THREE.ShaderMaterial;
+  private pulseProgress = 1.0;
   private readonly rubyLight: THREE.PointLight;
-  private readonly dummy = new THREE.Object3D();
   private readonly cornerVec = new THREE.Vector3();
 
   private readonly cap: number;
@@ -118,6 +123,7 @@ export class Act2View implements ActView {
   private corners: number[] = [];
 
   onChange: ((remaining: number, clearedIndex: number) => void) | null = null;
+  onSlabClearImpulse: ((strength: number) => void) | null = null;
 
   constructor(mats: MaterialLibrary, mobile: boolean) {
     this.mats = mats;
@@ -150,20 +156,19 @@ export class Act2View implements ActView {
     this.rubyLight.position.set(-0.7, 0.15, 0.9);
     this.rig.add(this.rubyLight);
 
-    // 4) 3D 석영 금빛 모래 (InstancedMesh)
-    const grainGeo = new THREE.OctahedronGeometry(1, 0);
-    this.instanced = new THREE.InstancedMesh(grainGeo, mats.sand, this.sys.capacity);
-    this.instanced.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    this.instanced.count = 0;
-    this.instanced.frustumCulled = false;
-    const initCol = new THREE.Color('#E6B873');
-    for (let i = 0; i < this.sys.capacity; i++) this.instanced.setColorAt(i, initCol);
-    if (this.instanced.instanceColor) this.instanced.instanceColor.needsUpdate = true;
+    // 4) 3D 석영 금빛 모래 (저폴리 8면체 InstancedMesh + Float32Array 직접 쓰기)
+    this.instanced = createSandInstancedMesh(mats.sand, this.sys.capacity);
     this.rig.add(this.instanced);
 
-    // 5) 블록 치울 때 흩날리는 3D 금빛 먼지
-    this.dust = new SparkleDust3D(mobile ? 120 : 220);
+    // 5) 블록 치울 때 흩날리는 3D 금빛 먼지 + 황금빛 충격파 링
+    this.dust = new SparkleDust3D(mobile ? 130 : 240);
     this.rig.add(this.dust.points);
+
+    const pulse = createPulseRing(2.4, '#F7DCA8');
+    this.pulseMesh = pulse.mesh;
+    this.pulseMat = pulse.material;
+    this.pulseMesh.renderOrder = 5;
+    this.rig.add(this.pulseMesh);
   }
 
   private pxTo3D(px: number): number {
@@ -296,13 +301,19 @@ export class Act2View implements ActView {
       faceMesh.userData.noticeIndex = k;
       group.add(faceMesh);
 
-      // 3D 발광 루비 레드 알림 LED 구체 (#FF453A — 첫 글자를 덮지 않도록 좌측 여백 정렬)
-      const led = new THREE.Mesh(new THREE.SphereGeometry(0.042, 16, 16), this.mats.rubyLed);
+      // 3D 발광 루비 레드 알림 LED 구체 (#FF453A — 슬랩 페이드 시 함께 투명하게 용해)
+      const ledMat = this.mats.rubyLed.clone();
+      ledMat.transparent = true;
+      ledMat.opacity = 1;
+      const led = new THREE.Mesh(new THREE.SphereGeometry(0.042, 12, 12), ledMat);
       led.position.set(-w3 * 0.5 + 0.125, 0, d3 * 0.5 + 0.022);
       group.add(led);
 
-      // 황동 미세 상단 엣지 바
-      const trim = new THREE.Mesh(new THREE.BoxGeometry(w3 - 0.06, 0.016, d3 + 0.01), this.mats.brass);
+      // 황동 미세 상단 엣지 바 (슬랩 페이드 시 함께 투명하게 용해)
+      const trimMat = this.mats.brass.clone();
+      trimMat.transparent = true;
+      trimMat.opacity = 1;
+      const trim = new THREE.Mesh(new THREE.BoxGeometry(w3 - 0.06, 0.016, d3 + 0.01), trimMat);
       trim.position.y = h3 * 0.5;
       group.add(trim);
 
@@ -318,6 +329,8 @@ export class Act2View implements ActView {
         hitMesh: bodyMesh,
         frontMat,
         sideMat,
+        ledMat,
+        trimMat,
         tex,
         hw3: w3 * 0.5 + 0.03,
         hh3: h3 * 0.5 + 0.03,
@@ -435,10 +448,22 @@ export class Act2View implements ActView {
       nt.vrx = rand(-3.4, 3.4);
       nt.vry = rand(3.0, 5.0);
     }
-    // 치워지는 순간 3D 금빛 먼지 파편 방출
-    this.dust.emit(this.pxTo3D(b.x), this.pyTo3D(b.y), nt.zPos + 0.1, 0.6, 0.7, 0.3, 22);
+    // 치워지는 순간 3D 금빛 불티·먼지 파동 + 시네마틱 카메라 마이크로 임펄스
+    this.emitClearBurst(this.pxTo3D(b.x), this.pyTo3D(b.y), nt.zPos + 0.1);
     this.sys.wake();
     this.onChange?.(this.remaining(), nt.index);
+  }
+
+  private emitClearBurst(wx: number, wy: number, wz: number): void {
+    this.dust.emit(wx, wy, wz, 0.45, 0.65, 0.35, 30);
+    if (!this.reduced) {
+      this.pulseMesh.position.set(wx, wy, wz + 0.06);
+      this.pulseProgress = 0;
+      this.pulseMat.uniforms.uProgress.value = 0;
+      this.pulseMat.uniforms.uIntensity.value = 0.72;
+      this.pulseMesh.visible = true;
+      this.onSlabClearImpulse?.(0.085);
+    }
   }
 
   /** PBD 반복마다 호출되는 알림 슬랩 OBB 충돌 제약 + 하중 전달 */
@@ -578,31 +603,23 @@ export class Act2View implements ActView {
         b.applyImpulse(nt.jx * 0.12, nt.jy * 0.12, 0, 0);
         b.step(dt, 920);
       } else if (b.state === 'free') {
-        b.step(dt, 980);
+        b.step(dt, 780);
         nt.zPos += nt.vz * dt;
         nt.rotX += nt.vrx * dt;
         nt.rotY += nt.vry * dt;
         const localX = this.pxTo3D(b.x);
         const localY = this.pyTo3D(b.y);
-        // 3D 무대 슬롯 경계(상단·좌측·우측·하단)에 닿기 전 부드럽게 감속·페이드
-        let fadeRate = 1.9;
-        if (localX < -1.35) {
-          b.vx *= Math.pow(0.05, dt);
-          fadeRate = Math.max(fadeRate, 5.5);
-        }
-        if (localY > 1.45) {
-          b.vy = Math.max(b.vy, -40);
-          fadeRate = Math.max(fadeRate, 5.5);
+        // 강한 던지기에서도 경계에 닿기 전 부드럽게 공기 저항 감속 후 opacity 1→0으로 녹아 사라짐
+        const edgeProx = Math.max(Math.abs(localX) / 1.9, Math.abs(localY) / 1.85);
+        let fadeRate = 2.05;
+        if (edgeProx > 0.55) {
+          const drag = Math.pow(0.08, dt * (edgeProx - 0.45));
+          b.vx *= drag;
+          b.vy *= drag;
+          fadeRate = Math.max(fadeRate, 2.4 + (edgeProx - 0.55) * 9.5);
         }
         nt.fade = Math.max(0, nt.fade - dt * fadeRate);
-        if (
-          nt.fade <= 0.01 ||
-          localX <= -2.15 ||
-          localX >= 2.45 ||
-          localY >= 2.25 ||
-          localY <= -2.55 ||
-          b.y > PHYS_H + 120
-        ) {
+        if (nt.fade <= 0.008 || b.y > PHYS_H + 120) {
           b.state = 'gone';
           nt.fade = 0;
         }
@@ -648,9 +665,19 @@ export class Act2View implements ActView {
     const pulse = this.reduced ? 0.92 : 0.85 + 0.15 * Math.sin(elapsed * 3.1);
     this.rubyLight.intensity = (rem / 5) * 1.25 * pulse;
 
-    if (!this.reduced) this.dust.step(frameDt);
+    if (!this.reduced) {
+      this.dust.step(frameDt);
+      if (this.pulseProgress < 1.0) {
+        this.pulseProgress = Math.min(1.0, this.pulseProgress + frameDt * 2.1);
+        this.pulseMat.uniforms.uProgress.value = this.pulseProgress;
+        if (this.pulseProgress >= 1.0) {
+          this.pulseMat.uniforms.uIntensity.value = 0;
+          this.pulseMesh.visible = false;
+        }
+      }
+    }
 
-    // 3D 알림 슬랩 포즈 동기화
+    // 3D 알림 슬랩 포즈 동기화 (LED·황동 트림까지 함께 매끄럽게 페이드)
     for (const nt of this.notices) {
       const b = nt.box;
       if (b.state === 'gone') {
@@ -660,11 +687,15 @@ export class Act2View implements ActView {
       nt.group.visible = true;
       nt.group.position.set(this.pxTo3D(b.x), this.pyTo3D(b.y), nt.zPos);
       nt.group.rotation.set(nt.rotX, nt.rotY, -b.angle);
-      nt.frontMat.opacity = 0.95 * nt.fade;
-      nt.sideMat.opacity = 0.82 * nt.fade;
+      const smoothFade = nt.fade * nt.fade * (3 - 2 * nt.fade);
+      nt.group.scale.setScalar(b.state === 'free' ? 0.84 + 0.16 * smoothFade : 1);
+      nt.frontMat.opacity = 0.96 * smoothFade;
+      nt.sideMat.opacity = 0.82 * smoothFade;
+      nt.ledMat.opacity = smoothFade;
+      nt.trimMat.opacity = smoothFade;
     }
 
-    // 3D 금빛 모래 인스턴스 동기화 (깔때기 원형 단면 내 3D 볼륨 깊이)
+    // 3D 금빛 모래 인스턴스 동기화 (Float32Array 직접 쓰기 — GC 0회)
     const n = this.sys.count;
     const X = this.sys.x;
     const Y = this.sys.y;
@@ -672,33 +703,41 @@ export class Act2View implements ActView {
     const C = this.sys.color;
     const ZS = this.sys.zSeed;
     const RS = this.sys.rotSeed;
-    const palette = this.mats.sandColors;
-    const dummy = this.dummy;
+    const paletteRgb = this.mats.sandPaletteRgb;
+    const maxTone = this.mats.sandColors.length - 1;
+    const matArr = this.instanced.instanceMatrix.array as Float32Array;
+    const colArr = this.instanced.instanceColor!.array as Float32Array;
 
     for (let i = 0; i < n; i++) {
       const px = X[i];
       const py = Y[i];
-      const wx = this.pxTo3D(px);
-      const wy = this.pyTo3D(py);
+      const wx = (px - CX) * PX_TO_3D;
+      const wy = -(py - CY) * PX_TO_3D;
       const hw = this.funnelHalfAt(py);
       const dx = px - CX;
       const zAvail = Math.sqrt(Math.max(0, (hw - 4) * (hw - 4) - dx * dx)) * PX_TO_3D * 0.56;
       const wz = ZS[i] * Math.min(zAvail, 0.72);
 
       const s = R[i] * PX_TO_3D * 1.45;
-      dummy.position.set(wx, wy, wz);
-      const rot = RS[i];
-      dummy.rotation.set(rot, rot * 1.29, rot * 0.63);
-      dummy.scale.set(s * 1.06, s * 0.96, s * 1.04);
-      dummy.updateMatrix();
-      this.instanced.setMatrixAt(i, dummy.matrix);
-
       const tone = C[i] & 15;
-      this.instanced.setColorAt(i, palette[Math.min(palette.length - 1, tone)]);
+      writeSandInstance(
+        matArr,
+        colArr,
+        i,
+        wx,
+        wy,
+        wz,
+        s * 1.06,
+        s * 0.96,
+        s * 1.04,
+        RS[i],
+        paletteRgb,
+        tone > maxTone ? maxTone : tone,
+      );
     }
     this.instanced.count = n;
     this.instanced.instanceMatrix.needsUpdate = true;
-    if (this.instanced.instanceColor) this.instanced.instanceColor.needsUpdate = true;
+    this.instanced.instanceColor!.needsUpdate = true;
   }
 
   activity(): number {
@@ -781,19 +820,19 @@ export class Act2View implements ActView {
     const pulledOut = Math.hypot(b.x - b.home.x, b.y - b.home.y) > 48;
 
     if ((elapsed < 280 && moveDist < 18) || speed > 140 || pulledOut) {
-      // 좌측·상단 슬롯 경계 침범을 막기 위해 과속도를 완화하고 깊이(-Z) 퇴장을 섞는다
-      b.vx = clamp(b.vx, -130, 320);
-      b.vy = clamp(b.vy, -150, 220);
+      // 강한 던지기에서도 1프레임 경계 점프 없이 부드럽게 감속·페이드되도록 초기 속도를 제어하고 -Z 깊이 퇴장을 섞는다
+      b.vx = clamp(b.vx, -165, 240);
+      b.vy = clamp(b.vy, -155, 175);
       if (speed < 220) {
-        b.vx = rand(90, 210);
-        b.vy = clamp(Math.min(b.vy, -95), -140, -50);
-        b.w = rand(2.4, 4.8);
+        b.vx = rand(80, 195);
+        b.vy = clamp(Math.min(b.vy, -85), -135, -45);
+        b.w = rand(2.4, 4.6);
       }
       b.state = 'free';
-      nt.vz = rand(-4.4, -2.8);
-      nt.vrx = rand(-3.4, 3.4);
-      nt.vry = rand(3.0, 5.0);
-      this.dust.emit(this.pxTo3D(b.x), this.pyTo3D(b.y), nt.zPos + 0.1, 0.6, 0.7, 0.3, 20);
+      nt.vz = rand(-4.6, -3.0);
+      nt.vrx = rand(-3.2, 3.2);
+      nt.vry = rand(2.8, 4.8);
+      this.emitClearBurst(this.pxTo3D(b.x), this.pyTo3D(b.y), nt.zPos + 0.1);
       this.onChange?.(this.remaining(), nt.index);
     } else {
       this.restoreHeld(nt);
@@ -819,7 +858,7 @@ export class Act2View implements ActView {
     this.root.updateMatrixWorld(true);
     const v = this.cornerVec;
     const hardPad = 4; // 슬롯 안쪽 안전 마진 (px)
-    const fadeBand = 58; // 경계 접근 시 부드러운 페이드 구간 (px)
+    const fadeBand = Math.min(96, Math.max(64, Math.min(rect.width, rect.height) * 0.24)); // 넓은 부드러운 페이드 구간
 
     for (const nt of this.notices) {
       if (nt.box.state !== 'free' || !nt.group.visible) continue;
@@ -849,12 +888,20 @@ export class Act2View implements ActView {
         nt.fade = 0;
         nt.frontMat.opacity = 0;
         nt.sideMat.opacity = 0;
+        nt.ledMat.opacity = 0;
+        nt.trimMat.opacity = 0;
         nt.group.visible = false;
       } else if (margin < hardPad + fadeBand) {
-        const edgeFade = clamp((margin - hardPad) / fadeBand, 0, 1);
-        const eff = Math.min(nt.fade, edgeFade);
-        nt.frontMat.opacity = 0.97 * eff;
-        nt.sideMat.opacity = 0.84 * eff;
+        const t = clamp((margin - hardPad) / fadeBand, 0, 1);
+        const edgeFade = t * t * (3 - 2 * t); // cubic smoothstep 1 → 0
+        const curFade = nt.fade * nt.fade * (3 - 2 * nt.fade);
+        const eff = Math.min(curFade, edgeFade);
+        nt.fade = Math.min(nt.fade, t);
+        nt.group.scale.setScalar(0.82 + 0.18 * eff);
+        nt.frontMat.opacity = 0.96 * eff;
+        nt.sideMat.opacity = 0.82 * eff;
+        nt.ledMat.opacity = eff;
+        nt.trimMat.opacity = eff;
       }
     }
   }
@@ -890,6 +937,8 @@ export class Act2View implements ActView {
       nt.frontMat.needsUpdate = true;
       nt.sideMat.envMap = this.mats.envMap;
       nt.sideMat.needsUpdate = true;
+      nt.trimMat.envMap = this.mats.envMap;
+      nt.trimMat.needsUpdate = true;
     }
     this.instanced.instanceMatrix.needsUpdate = true;
     if (this.instanced.instanceColor) this.instanced.instanceColor.needsUpdate = true;
@@ -971,8 +1020,15 @@ export class Act2View implements ActView {
       nt.zPos = 0.18 + (4 - k) * 0.025;
       nt.vz = nt.rotX = nt.rotY = nt.vrx = nt.vry = 0;
       nt.fade = 1;
+      nt.frontMat.opacity = 0.96;
+      nt.sideMat.opacity = 0.82;
+      nt.ledMat.opacity = 1;
+      nt.trimMat.opacity = 1;
+      nt.group.scale.setScalar(1);
       nt.group.visible = true;
     });
+    this.pulseProgress = 1.0;
+    this.pulseMesh.visible = false;
     this.initialized = false;
     this.prewarm();
     this.onChange?.(this.remaining(), -1);
@@ -981,10 +1037,14 @@ export class Act2View implements ActView {
   dispose(): void {
     this.instanced.geometry.dispose();
     this.dust.dispose();
+    this.pulseMesh.geometry.dispose();
+    this.pulseMat.dispose();
     for (const nt of this.notices) {
       nt.tex.dispose();
       nt.frontMat.dispose();
       nt.sideMat.dispose();
+      nt.ledMat.dispose();
+      nt.trimMat.dispose();
     }
     this.root.traverse((obj) => {
       if (obj instanceof THREE.Mesh && obj !== this.instanced) {

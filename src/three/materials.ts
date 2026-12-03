@@ -16,6 +16,8 @@ export interface MaterialLibrary {
   rubyLed: THREE.MeshStandardMaterial;
   amberCore: THREE.MeshStandardMaterial;
   sandColors: THREE.Color[];
+  /** 직접 instanceColor Float32Array 기록용 선형 RGB 플랫 배열 */
+  sandPaletteRgb: Float32Array;
   /** WebGL 컨텍스트 복구 시 PMREM 환경맵과 CPU 캔버스 텍스처를 새 컨텍스트에 재구축한다 */
   rebuildEnvironment: (renderer: THREE.WebGLRenderer) => THREE.Texture;
   dispose: () => void;
@@ -156,11 +158,15 @@ function createBrushedTextures(): { rough: THREE.CanvasTexture; bump: THREE.Canv
   return { rough, bump };
 }
 
-/** 유리 곡면 가장자리에 샴페인 골드·달빛 프레넬 림 반사를 더하는 커스텀 GLSL 셰이더 */
-export function createFresnelRimMaterial(colorHex = '#F6DFB5', intensity = 0.62, power = 3.1): THREE.ShaderMaterial {
+/**
+ * 유리 곡면 가장자리에 날카로운 크리스털 굴절 광택과 샴페인 골드·트와일라잇 실버
+ * 이중 프레넬 림 반사를 더하는 단일 패스 커스텀 GLSL 셰이더 (추가 씬 패스 0회).
+ */
+export function createFresnelRimMaterial(colorHex = '#F7E2BC', intensity = 0.72, power = 2.85): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     uniforms: {
       uColor: { value: new THREE.Color(colorHex) },
+      uCoolColor: { value: new THREE.Color('#B5CEF5') },
       uIntensity: { value: intensity },
       uPower: { value: power },
     },
@@ -176,18 +182,28 @@ export function createFresnelRimMaterial(colorHex = '#F6DFB5', intensity = 0.62,
     `,
     fragmentShader: /* glsl */ `
       uniform vec3 uColor;
+      uniform vec3 uCoolColor;
       uniform float uIntensity;
       uniform float uPower;
       varying vec3 vNormalWorld;
       varying vec3 vViewDir;
       void main() {
-        float ndotv = clamp(abs(dot(normalize(vNormalWorld), normalize(vViewDir))), 0.0, 1.0);
-        float fresnel = pow(1.0 - ndotv, uPower);
-        // 상단-좌측 방향 스페큘러 키 바이어스
-        vec3 keyDir = normalize(vec3(-0.55, 0.72, 0.42));
-        float keyGlint = pow(max(0.0, dot(normalize(vNormalWorld), keyDir)), 10.0) * 0.32;
-        float alpha = clamp((fresnel + keyGlint) * uIntensity, 0.0, 0.95);
-        gl_FragColor = vec4(uColor * (1.05 + keyGlint), alpha);
+        vec3 n = normalize(vNormalWorld);
+        vec3 v = normalize(vViewDir);
+        float ndotv = clamp(abs(dot(n, v)), 0.0, 1.0);
+        float rim = pow(1.0 - ndotv, uPower);
+        float razor = pow(1.0 - ndotv, uPower * 2.1) * 0.55;
+
+        // 좌상단 샴페인 키 스페큘러 + 우측 트와일라잇 실버 카운터 림 (크리스털 굴절 느낌 극대화)
+        vec3 keyDir = normalize(vec3(-0.56, 0.72, 0.41));
+        vec3 coolDir = normalize(vec3(0.76, 0.35, -0.54));
+        vec3 halfKey = normalize(keyDir + v);
+        float spec = pow(max(0.0, dot(n, halfKey)), 36.0) * 0.55;
+        float coolBias = clamp(dot(n, coolDir) * 0.5 + 0.5, 0.0, 1.0);
+
+        vec3 tint = mix(uColor, uCoolColor, coolBias * 0.36);
+        float alpha = clamp((rim + razor + spec) * uIntensity, 0.0, 0.96);
+        gl_FragColor = vec4(tint * (1.12 + spec * 0.65), alpha);
       }
     `,
     transparent: true,
@@ -203,83 +219,82 @@ export function createMaterialLibrary(renderer: THREE.WebGLRenderer): MaterialLi
 
   // 브러시드 샴페인 황동
   const brass = new THREE.MeshStandardMaterial({
-    color: new THREE.Color('#D8AE68'),
+    color: new THREE.Color('#DEB56E'),
     metalness: 0.92,
-    roughness: 0.28,
+    roughness: 0.25,
     roughnessMap: rough,
     bumpMap: bump,
     bumpScale: 0.008,
     envMap,
-    envMapIntensity: 1.55,
+    envMapIntensity: 1.75,
   });
 
   // 앤티크 다크 브론즈 황동 (기둥·받침대 디테일)
   const brassDark = new THREE.MeshStandardMaterial({
-    color: new THREE.Color('#8F6836'),
+    color: new THREE.Color('#966D39'),
     metalness: 0.88,
-    roughness: 0.36,
+    roughness: 0.34,
     roughnessMap: rough,
     bumpMap: bump,
     bumpScale: 0.01,
     envMap,
-    envMapIntensity: 1.35,
+    envMapIntensity: 1.48,
   });
 
   // 연마된 흑요석 / 스모크 글라스 좌대 (황금 반사를 절제해 깊은 흑요석 표면과 금빛 모래 대비 극대화)
   const obsidian = new THREE.MeshPhysicalMaterial({
     color: new THREE.Color('#0B0C12'),
-    metalness: 0.1,
-    roughness: 0.24,
-    clearcoat: 0.52,
-    clearcoatRoughness: 0.18,
-    reflectivity: 0.65,
+    metalness: 0.12,
+    roughness: 0.22,
+    clearcoat: 0.58,
+    clearcoatRoughness: 0.16,
+    reflectivity: 0.68,
     envMap,
-    envMapIntensity: 0.58,
+    envMapIntensity: 0.68,
   });
 
-  // 수공예 투명 붕규산 유리 (맑은 굴절 + 얇은 실버-샴페인 반사)
+  // 단일 패스 초고품질 크리스털 유리 (transmission: 0으로 멀티패스 렌더링 완전 제거,
+  // clearcoat 1.0 + envMapIntensity 2.2 + Fresnel Crystal Rim Shell로 오히려 더 맑고 황홀한 광택 구현)
   const glass = new THREE.MeshPhysicalMaterial({
-    color: new THREE.Color('#FFFFFF'),
-    metalness: 0.0,
+    color: new THREE.Color('#F4EEE2'),
+    metalness: 0.08,
     roughness: 0.04,
-    transmission: 0.91,
-    ior: 1.44,
-    thickness: 0.34,
-    attenuationColor: new THREE.Color('#F5E9D6'),
-    attenuationDistance: 9.0,
+    transmission: 0,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.035,
+    clearcoatRoughness: 0.04,
+    reflectivity: 0.95,
     envMap,
-    envMapIntensity: 1.42,
+    envMapIntensity: 2.2,
     transparent: true,
-    opacity: 1,
+    opacity: 0.2,
     depthWrite: false,
   });
 
-  // 유리 내벽 두께감 표현용 초미세 반사 셸
+  // 유리 내벽 두께감 표현용 초미세 반사 셸 (단일 패스)
   const glassInner = new THREE.MeshPhysicalMaterial({
-    color: new THREE.Color('#F4ECDF'),
-    metalness: 0.02,
+    color: new THREE.Color('#EFE7D8'),
+    metalness: 0.04,
     roughness: 0.06,
+    transmission: 0,
     transparent: true,
-    opacity: 0.045,
+    opacity: 0.065,
     envMap,
-    envMapIntensity: 1.15,
+    envMapIntensity: 1.45,
     side: THREE.BackSide,
     depthWrite: false,
   });
 
-  const fresnelRim = createFresnelRimMaterial('#EFE7D8', 0.42, 3.6);
+  const fresnelRim = createFresnelRimMaterial('#F7E2BC', 0.68, 2.85);
 
-  // 3D 석영 금빛 규사 (InstancedMesh + instanceColor — 중간톤과 금속 하이라이트 분리)
+  // 3D 석영 금빛 규사 (InstancedMesh + instanceColor — 각면 Octahedron 결정의 빛 반짝임 극대화)
   const sand = new THREE.MeshStandardMaterial({
     color: new THREE.Color('#FFFFFF'),
-    metalness: 0.38,
-    roughness: 0.36,
-    emissive: new THREE.Color('#2E1A06'),
-    emissiveIntensity: 0.28,
+    metalness: 0.42,
+    roughness: 0.32,
+    emissive: new THREE.Color('#382008'),
+    emissiveIntensity: 0.34,
     envMap,
-    envMapIntensity: 1.32,
+    envMapIntensity: 1.5,
   });
 
   // 2막 루비 레드 알림 LED (블룸 과번짐을 절제해 인접 텍스트 가독성 보호)
@@ -304,6 +319,12 @@ export function createMaterialLibrary(renderer: THREE.WebGLRenderer): MaterialLi
   });
 
   const sandColors = SAND_TONES.map((hex) => new THREE.Color(hex));
+  const sandPaletteRgb = new Float32Array(sandColors.length * 3);
+  for (let i = 0; i < sandColors.length; i++) {
+    sandPaletteRgb[i * 3] = sandColors[i].r;
+    sandPaletteRgb[i * 3 + 1] = sandColors[i].g;
+    sandPaletteRgb[i * 3 + 2] = sandColors[i].b;
+  }
 
   const lib: MaterialLibrary = {
     envMap,
@@ -317,6 +338,7 @@ export function createMaterialLibrary(renderer: THREE.WebGLRenderer): MaterialLi
     rubyLed,
     amberCore,
     sandColors,
+    sandPaletteRgb,
     rebuildEnvironment: (nextRenderer: THREE.WebGLRenderer) => {
       // 손실된 구 컨텍스트의 텍스처에 dispose()를 호출하면 INVALID_OPERATION 경고가 발생하므로 새 컨텍스트에서 바로 재생성
       const freshEnv = createStudioEnvironment(nextRenderer);

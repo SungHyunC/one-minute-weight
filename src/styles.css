@@ -20,8 +20,8 @@
     'Noto Sans KR', 'Malgun Gothic', sans-serif;
   --mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --topbar-h: 58px;
-  --gutter: clamp(16px, 4vw, 60px);
-  --maxw: 1360px;
+  --gutter: clamp(18px, 3.6vw, 56px);
+  --maxw: 1460px;
   color-scheme: dark;
 }
 
@@ -162,8 +162,9 @@ kbd {
   z-index: 1;
   pointer-events: none;
   background:
-    radial-gradient(ellipse 70% 60% at 72% 48%, rgba(230, 184, 115, 0.045) 0%, transparent 65%),
-    radial-gradient(ellipse 100% 100% at 50% 50%, transparent 55%, rgba(4, 5, 10, 0.56) 100%);
+    linear-gradient(90deg, rgba(5, 6, 11, 0.72) 0%, rgba(5, 6, 11, 0.42) 32%, rgba(5, 6, 11, 0) 56%),
+    radial-gradient(ellipse 68% 60% at 70% 48%, rgba(230, 184, 115, 0.055) 0%, transparent 65%),
+    radial-gradient(ellipse 100% 100% at 50% 50%, transparent 56%, rgba(3, 4, 9, 0.62) 100%);
 }
 
 /* ------------------------------------------------------------------ 상단 바 */
@@ -325,18 +326,18 @@ main {
   position: relative;
   max-width: var(--maxw);
   margin: 0 auto;
-  padding: clamp(28px, 5vh, 64px) var(--gutter);
+  padding: clamp(22px, 4vh, 50px) var(--gutter);
   min-height: calc(100svh - var(--topbar-h));
   display: grid;
-  grid-template-columns: minmax(340px, 468px) minmax(0, 1fr);
+  grid-template-columns: minmax(320px, 428px) minmax(0, 1fr);
   grid-template-rows: auto auto 1fr;
   grid-template-areas:
     'copy stage'
     'status stage'
     'panel stage';
-  column-gap: clamp(24px, 4.5vw, 68px);
-  row-gap: 18px;
-  align-items: start;
+  column-gap: clamp(16px, 2.8vw, 44px);
+  row-gap: 20px;
+  align-items: center;
   scroll-margin-top: var(--topbar-h);
 }
 
@@ -357,46 +358,45 @@ main {
     'card card';
 }
 
-/* 좌측 텍스트·컨트롤 영역: 은은한 옵시디언 스크림으로 어떤 3D 빛 위에서도 칼같은 가독성 확보 */
+/* 좌측 오픈 에디토리얼 타이포그래피: 사각 박스 테두리를 걷어내고 어둠 스크림 위에 직접 띄워 3D 무대와 하나로 통합 */
 .act-copy {
   grid-area: copy;
-  padding: 20px 22px;
-  border-radius: 16px;
-  background: linear-gradient(155deg, rgba(13, 14, 22, 0.76) 0%, rgba(8, 9, 14, 0.56) 100%);
-  border: 1px solid rgba(230, 184, 115, 0.12);
+  align-self: end;
+  padding: 6px 0 4px;
 }
 
 .act-status {
   grid-area: status;
-  padding: 16px 22px;
-  border-radius: 14px;
-  background: rgba(13, 14, 22, 0.78);
-  border: 1px solid rgba(230, 184, 115, 0.14);
+  padding: 14px 0;
+  border-top: 1px solid rgba(230, 184, 115, 0.2);
+  border-bottom: 1px solid rgba(230, 184, 115, 0.12);
 }
 
 .act-panel {
   grid-area: panel;
-  padding: 20px 22px;
-  border-radius: 16px;
-  background: linear-gradient(160deg, rgba(14, 15, 24, 0.82) 0%, rgba(9, 10, 16, 0.68) 100%);
-  border: 1px solid rgba(230, 184, 115, 0.14);
+  align-self: start;
+  padding: 4px 0 0;
   display: flex;
   flex-direction: column;
   gap: 16px;
 }
 
-/* 우측 투명 3D 프레이밍 슬롯 — World3D가 이 DOM 사각형에 3D 물리 조각상을 정밀 배치 */
+/* 우측 투명 3D 프레이밍 슬롯 — 대성당급 3D 물리 조각상이 상단 바·하단 여백 침범 없이 화면을 지배 */
 .stage {
   grid-area: stage;
   position: relative;
   width: 100%;
-  height: clamp(480px, 72vh, 660px);
+  height: clamp(520px, 76vh, 720px);
   align-self: center;
   border-radius: 20px;
   /* 세로 터치 스크롤은 100% 네이티브 통과 (2막 슬랩 직접 잡을 때만 JS에서 preventDefault) */
   touch-action: pan-y;
   cursor: pointer;
   outline-offset: 6px;
+}
+
+.stage-1 {
+  height: clamp(490px, 72vh, 670px);
 }
 
 .stage-3 {
@@ -427,42 +427,56 @@ html[data-webgl='fallback'] .stage-fallback {
 /* ------------------------------------------------------------------ 타이포그래피 */
 
 .eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 500;
-  letter-spacing: 0.14em;
+  letter-spacing: 0.18em;
   text-transform: uppercase;
   color: var(--gold);
-  margin-bottom: 10px;
+  margin-bottom: 14px;
+}
+
+.eyebrow::before {
+  content: '';
+  display: inline-block;
+  width: 22px;
+  height: 1px;
+  background: linear-gradient(90deg, var(--gold), rgba(230, 184, 115, 0.2));
 }
 
 .headline {
-  font-size: clamp(28px, 3.2vw, 44px);
+  font-size: clamp(34px, 3.9vw, 54px);
   font-weight: 700;
-  line-height: 1.18;
-  letter-spacing: -0.025em;
-  color: var(--ink);
-  margin-bottom: 12px;
+  line-height: 1.12;
+  letter-spacing: -0.032em;
+  color: #faf6ee;
+  text-shadow: 0 6px 32px rgba(0, 0, 0, 0.72);
+  margin-bottom: 16px;
 }
 
 .lead {
-  font-size: 15px;
-  line-height: 1.68;
-  color: var(--muted);
+  font-size: clamp(15px, 1.08vw, 17px);
+  line-height: 1.72;
+  color: rgba(235, 229, 218, 0.78);
+  text-shadow: 0 2px 18px rgba(0, 0, 0, 0.8);
 }
 
 .lead .context {
   display: block;
   color: var(--champagne);
   font-weight: 600;
-  margin-bottom: 4px;
+  margin-bottom: 6px;
 }
 
 .hint,
 .fine {
   font-size: 13px;
-  line-height: 1.55;
-  color: var(--muted);
+  line-height: 1.58;
+  color: rgba(212, 204, 192, 0.72);
+  text-shadow: 0 1px 12px rgba(0, 0, 0, 0.75);
 }
 
 /* ------------------------------------------------------------------ 버튼 & 컨트롤 */
@@ -536,7 +550,7 @@ html[data-webgl='fallback'] .stage-fallback {
 }
 
 .meter b {
-  font-size: 22px;
+  font-size: 26px;
   font-weight: 600;
   color: var(--champagne);
 }
@@ -609,7 +623,7 @@ html[data-webgl='fallback'] .stage-fallback {
 }
 
 .status-num {
-  font-size: 26px;
+  font-size: 32px;
   font-weight: 600;
   color: var(--champagne);
 }
@@ -658,10 +672,10 @@ html[data-webgl='fallback'] .stage-fallback {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 10px 14px;
+  padding: 11px 14px;
   border-radius: 10px;
-  border: 1px solid rgba(255, 255, 255, 0.09);
-  background: rgba(20, 21, 32, 0.78);
+  border: 1px solid rgba(230, 184, 115, 0.14);
+  background: rgba(13, 14, 22, 0.72);
   text-align: left;
   font-size: 14px;
   color: var(--ink);
@@ -825,11 +839,12 @@ html[data-webgl='fallback'] .stage-fallback {
 
 .summary {
   font-size: 14px;
-  line-height: 1.65;
+  line-height: 1.68;
   color: var(--ink);
-  padding: 12px 14px;
+  padding: 13px 15px;
   border-radius: 10px;
-  background: rgba(230, 184, 115, 0.06);
+  background: rgba(12, 13, 21, 0.68);
+  border: 1px solid rgba(230, 184, 115, 0.14);
   border-left: 2px solid var(--gold);
 }
 
@@ -848,12 +863,12 @@ html[data-webgl='fallback'] .stage-fallback {
 }
 
 .clock {
-  font-size: clamp(36px, 4.4vw, 56px);
+  font-size: clamp(44px, 5vw, 66px);
   font-weight: 600;
-  line-height: 1.05;
-  letter-spacing: -0.02em;
+  line-height: 1.02;
+  letter-spacing: -0.03em;
   color: var(--champagne);
-  text-shadow: 0 0 28px rgba(230, 184, 115, 0.26);
+  text-shadow: 0 0 38px rgba(230, 184, 115, 0.34);
 }
 
 .phrase {
@@ -1110,16 +1125,17 @@ html[data-webgl='fallback'] .stage-fallback {
 
 .ending {
   text-align: center;
-  max-width: 620px;
+  max-width: 680px;
   margin: 0 auto;
-  padding: 36px 28px;
-  border-radius: 20px;
-  background: linear-gradient(160deg, rgba(14, 15, 24, 0.84), rgba(9, 10, 16, 0.68));
-  border: 1px solid var(--line);
+  padding: 40px 24px;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 12px;
+  gap: 14px;
+}
+
+.ending .eyebrow::before {
+  display: none;
 }
 
 .ending .btn {
@@ -1250,57 +1266,62 @@ html[data-webgl='fallback'] .stage-fallback {
   }
 
   .act-copy {
-    padding: 14px 16px;
-    border-radius: 14px;
+    padding: 4px 0 0;
   }
 
-  .act-panel,
-  .act-status {
-    padding: 14px 16px;
-    border-radius: 14px;
+  .act-panel {
+    padding: 4px 0 0;
     gap: 12px;
   }
 
+  .act-status {
+    padding: 10px 0;
+  }
+
   .eyebrow {
-    font-size: 10px;
-    margin-bottom: 5px;
+    font-size: 10.5px;
+    margin-bottom: 6px;
+  }
+
+  .eyebrow::before {
+    width: 14px;
   }
 
   .headline {
-    font-size: 24px;
+    font-size: 27px;
     margin-bottom: 6px;
   }
 
   .lead {
     font-size: 13.5px;
-    line-height: 1.55;
+    line-height: 1.56;
   }
 
   .stage {
-    height: 300px;
+    height: 345px;
   }
 
   .stage-2 {
-    height: 330px;
+    height: 375px;
   }
 
   .stage-3 {
-    height: 275px;
+    height: 305px;
   }
 
-  /* 4막 모바일 한 화면 최적화 */
+  /* 4막 모바일 한 화면 최적화 (390×844에서 모래시계·타이머·시작 버튼·배속이 한 화면에 온전히 안착) */
   .act-4 .act-copy {
-    padding: 11px 14px;
+    padding: 2px 0 0;
   }
 
   .act-4 .headline {
-    font-size: 21px;
+    font-size: 22px;
     margin-bottom: 4px;
   }
 
   .act-4 .lead {
     font-size: 12.5px;
-    line-height: 1.45;
+    line-height: 1.44;
   }
 
   .act-4 .lead .context {
@@ -1309,11 +1330,11 @@ html[data-webgl='fallback'] .stage-fallback {
   }
 
   .stage-4 {
-    height: 290px;
+    height: 300px;
   }
 
   .act-4 .act-panel {
-    padding: 12px 14px;
+    padding: 2px 0 0;
     gap: 9px;
   }
 

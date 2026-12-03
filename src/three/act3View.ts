@@ -13,6 +13,7 @@ import { FLAG_COUNTED, FLAG_FADING, GrainSystem, randomGrain } from '../physics/
 import { makeSegment, setSegment, type Segment } from '../physics/segment';
 import { createCausticDisc } from './atmosphere';
 import { createWeightBlockTexture, type MaterialLibrary } from './materials';
+import { createSandInstancedMesh, writeSandInstance } from './sandMesh';
 import { drawHudBox } from './act1View';
 import type { ActView, DebugContext } from './types';
 
@@ -118,8 +119,8 @@ export class Act3View implements ActView {
   readonly id = 3;
   readonly root = new THREE.Group();
   // 양쪽 접시 외곽까지 여유 있게 포함 → 1440×900 · 390×844 · 리사이즈 시 0px 잘림 보장
-  readonly boundsW = 7.2;
-  readonly boundsH = 5.4;
+  readonly boundsW = 6.6;
+  readonly boundsH = 4.8;
   visible = false;
   reduced = false;
 
@@ -135,7 +136,6 @@ export class Act3View implements ActView {
   private readonly spoutGroup = new THREE.Group();
   private readonly instanced: THREE.InstancedMesh;
   private readonly causticMat: THREE.ShaderMaterial;
-  private readonly dummy = new THREE.Object3D();
 
   private readonly bowlLocal: { ax: number; ay: number; bx: number; by: number }[] = [];
   private readonly bowlSegs: Segment[] = [];
@@ -222,15 +222,8 @@ export class Act3View implements ActView {
     // 4) 오른쪽 상단 모래 투입 황동 노즐
     this.buildPourSpout();
 
-    // 5) 3D 금빛 규사 InstancedMesh
-    const grainGeo = new THREE.OctahedronGeometry(1, 0);
-    this.instanced = new THREE.InstancedMesh(grainGeo, mats.sand, this.sys.capacity);
-    this.instanced.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    this.instanced.count = 0;
-    this.instanced.frustumCulled = false;
-    const initCol = new THREE.Color('#E6B873');
-    for (let i = 0; i < this.sys.capacity; i++) this.instanced.setColorAt(i, initCol);
-    if (this.instanced.instanceColor) this.instanced.instanceColor.needsUpdate = true;
+    // 5) 3D 금빛 규사 InstancedMesh (저폴리 8면체 + Float32Array 직접 쓰기)
+    this.instanced = createSandInstancedMesh(mats.sand, this.sys.capacity);
     this.rig.add(this.instanced);
 
     this.updatePanCoords();
@@ -286,17 +279,37 @@ export class Act3View implements ActView {
     finial.position.set(0, pivotY3 + 0.46, 0);
     this.rig.add(finial);
 
-    // 미세 각도 눈금 아크
-    const arcGeo = new THREE.TorusGeometry(0.56, 0.012, 10, 40, Math.PI * 0.46);
+    // 빛나는 천문 받침점(Fulcrum) 각도 링 + 미세 각도 눈금 아크 + 11개 눈금 틱 (InstancedMesh 1개)
+    const fulcrumHalo = new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.015, 10, 36), this.mats.amberCore);
+    fulcrumHalo.position.set(0, pivotY3, -0.04);
+    this.rig.add(fulcrumHalo);
+
+    const arcR = 0.62;
+    const arcGeo = new THREE.TorusGeometry(arcR, 0.014, 10, 44, Math.PI * 0.52);
     const arc = new THREE.Mesh(arcGeo, this.mats.brass);
     arc.position.set(0, pivotY3, -0.06);
-    arc.rotation.z = Math.PI * 0.27;
+    arc.rotation.z = Math.PI * 0.24;
     this.rig.add(arc);
 
+    const dialTickGeo = new THREE.BoxGeometry(0.014, 0.055, 0.016);
+    const dialTicks = new THREE.InstancedMesh(dialTickGeo, this.mats.amberCore, 11);
+    const tmp = new THREE.Object3D();
+    for (let k = 0; k < 11; k++) {
+      const a = Math.PI * 0.25 + (k / 10) * Math.PI * 0.5;
+      const major = k === 5 || k === 0 || k === 10;
+      tmp.position.set(Math.cos(a) * arcR, pivotY3 + Math.sin(a) * arcR, -0.055);
+      tmp.rotation.set(0, 0, a - Math.PI / 2);
+      tmp.scale.set(major ? 1.4 : 0.9, major ? 1.55 : 1.0, 1);
+      tmp.updateMatrix();
+      dialTicks.setMatrixAt(k, tmp.matrix);
+    }
+    dialTicks.instanceMatrix.needsUpdate = true;
+    this.rig.add(dialTicks);
+
     // 바닥 은은한 황금빛 커스틱 반사
-    const caustic = createCausticDisc(2.5, '#E6B873');
+    const caustic = createCausticDisc(2.85, '#E6B873');
     caustic.mesh.position.set(0, baseY3 - 0.24, 0);
-    caustic.material.uniforms.uIntensity.value = 0.24;
+    caustic.material.uniforms.uIntensity.value = 0.3;
     this.rig.add(caustic.mesh);
     return caustic.material;
   }
@@ -810,7 +823,7 @@ export class Act3View implements ActView {
       b.group.scale.setScalar(0.85 + 0.15 * clamp(b.alpha, 0, 1));
     }
 
-    // 오른쪽 접시 3D 금빛 모래 인스턴스 동기화
+    // 오른쪽 접시 3D 금빛 모래 인스턴스 동기화 (Float32Array 직접 쓰기 — GC 0회)
     const n = this.sys.count;
     const X = this.sys.x;
     const Y = this.sys.y;
@@ -818,31 +831,42 @@ export class Act3View implements ActView {
     const C = this.sys.color;
     const ZS = this.sys.zSeed;
     const RS = this.sys.rotSeed;
-    const palette = this.mats.sandColors;
-    const dummy = this.dummy;
+    const F = this.sys.flags;
+    const paletteRgb = this.mats.sandPaletteRgb;
+    const maxTone = this.mats.sandColors.length - 1;
+    const matArr = this.instanced.instanceMatrix.array as Float32Array;
+    const colArr = this.instanced.instanceColor!.array as Float32Array;
 
     for (let i = 0; i < n; i++) {
-      const wx = this.pxTo3D(X[i]);
-      const wy = this.pyTo3D(Y[i]);
-      const dx = X[i] - this.rightX;
-      const inPan = this.sys.flags[i] & FLAG_COUNTED;
+      const xi = X[i];
+      const yi = Y[i];
+      const wx = (xi - CX) * PX_TO_3D;
+      const wy = -(yi - CY) * PX_TO_3D;
+      const dx = xi - this.rightX;
+      const inPan = F[i] & FLAG_COUNTED;
       const avail = inPan ? Math.sqrt(Math.max(0, (BOWL_HW - 6) * (BOWL_HW - 6) - dx * dx)) * PX_TO_3D * 0.56 : 0.06;
       const wz = ZS[i] * Math.min(avail, 0.52);
 
       const s = R[i] * PX_TO_3D * 1.48;
-      dummy.position.set(wx, wy, wz);
-      const rot = RS[i];
-      dummy.rotation.set(rot, rot * 1.31, rot * 0.59);
-      dummy.scale.set(s * 1.06, s * 0.96, s * 1.04);
-      dummy.updateMatrix();
-      this.instanced.setMatrixAt(i, dummy.matrix);
-
       const tone = C[i] & 15;
-      this.instanced.setColorAt(i, palette[Math.min(palette.length - 1, tone)]);
+      writeSandInstance(
+        matArr,
+        colArr,
+        i,
+        wx,
+        wy,
+        wz,
+        s * 1.06,
+        s * 0.96,
+        s * 1.04,
+        RS[i],
+        paletteRgb,
+        tone > maxTone ? maxTone : tone,
+      );
     }
     this.instanced.count = n;
     this.instanced.instanceMatrix.needsUpdate = true;
-    if (this.instanced.instanceColor) this.instanced.instanceColor.needsUpdate = true;
+    this.instanced.instanceColor!.needsUpdate = true;
   }
 
   activity(): number {

@@ -83,6 +83,10 @@ if (world.supported && world.mats) {
   act2View3D = v2;
   act3View3D = v3;
   act4View3D = v4;
+  v2.onSlabClearImpulse = (s) => world.triggerImpulse(s);
+  v4.onFocusChange = (focus, aura) => world.setAct4Focus(focus, aura);
+  (window as unknown as { __omwPerf?: () => ReturnType<World3D['getPerfSnapshot']> }).__omwPerf = () =>
+    world.getPerfSnapshot();
 } else {
   const f1 = new FallbackAct1();
   const f2 = new FallbackAct2();
@@ -206,8 +210,15 @@ $('#a1-handful').addEventListener('click', () => {
   renderNow();
 });
 
+let lastA1Count = -1;
+let lastA1Added = -1;
 function updateAct1(): void {
   const n = act1.grainCount();
+  const added = act1.added;
+  if (n === lastA1Count && added === lastA1Added) return;
+  lastA1Count = n;
+  lastA1Added = added;
+
   const over = n > GRAINS_PER_MINUTE;
   setText(a1Count, fmtCount(n));
   setText(a1Unit, over ? `알 (목표 ${fmtCount(GRAINS_PER_MINUTE)}알 초과` : ` / ${fmtCount(GRAINS_PER_MINUTE)}알`);
@@ -217,11 +228,11 @@ function updateAct1(): void {
   if (a1Bar.style.transform !== t) a1Bar.style.transform = t;
 
   appState.act1Grains = n;
-  if (act1.added !== appState.act1Added) {
-    appState.act1Added = act1.added;
-    act2.setCarry(act1.added);
+  if (added !== appState.act1Added) {
+    appState.act1Added = added;
+    act2.setCarry(added);
   }
-  const extra = act1.added > 0 ? ` · 손으로 더한 ${fmtCount(act1.added)}알도 함께` : '';
+  const extra = added > 0 ? ` · 손으로 더한 ${fmtCount(added)}알도 함께` : '';
   setBridge(1, n > 0 ? 'flow' : 'idle', `01 → 02 · 쌓인 모래 ${fmtCount(n)}알${extra}`, 1.8);
 }
 
@@ -467,7 +478,10 @@ function updateFlipButton(phase: HourglassPhase): void {
 
 function clearPreviousCard(): void {
   appState.lastMinute = null;
-  cardPanel.hidden = true;
+  if (!cardPanel.hidden) {
+    cardPanel.hidden = true;
+    world.notifyLayoutChange();
+  }
   a4CardLink.hidden = true;
 }
 
@@ -513,6 +527,7 @@ act4.onComplete = () => {
   setPhrase(3, PHRASES[3]);
   cardPanel.hidden = false;
   a4CardLink.hidden = false;
+  world.notifyLayoutChange();
   setBridge(4, 'flow', '04 → 05 · 온전한 1분이 카드에 기록되었습니다', 2.4);
   void refreshCard();
   announce(`${fmtCount(GRAINS_PER_MINUTE)}알이 모두 떨어졌습니다. 1분이 지났습니다. 아래에 오늘의 1분 보관 카드가 열렸습니다.`);
@@ -534,10 +549,20 @@ a4CardLink.addEventListener('click', (e) => {
   ($('#card-title') as HTMLElement).focus({ preventScroll: true });
 });
 
+let lastA4ClockStr = '';
+let lastA4Still = -1;
 function updateAct4(): void {
   const phase = act4.phase;
-  setText(a4Clock, phase === 'idle' ? '01:00.0' : formatClock(act4.remaining()));
-  setText(a4Still, String(Math.round(act4.stillness)));
+  const clockStr = phase === 'idle' ? '01:00.0' : formatClock(act4.remaining());
+  if (clockStr !== lastA4ClockStr) {
+    lastA4ClockStr = clockStr;
+    setText(a4Clock, clockStr);
+  }
+  const still = Math.round(act4.stillness);
+  if (still !== lastA4Still) {
+    lastA4Still = still;
+    setText(a4Still, String(still));
+  }
   if (phase === 'running') setPhrase(act4.phraseIndex(), PHRASES[act4.phraseIndex()]);
 }
 
@@ -659,12 +684,23 @@ $('#restart').addEventListener('click', () => {
 updateAct3();
 updateBridge2();
 
+let lastA2FlowDeci = -1;
 const onTickFrame = () => {
-  updateAct1();
-  setText(a2Flow, act2.flowPerSecond().toFixed(1));
-  appState.act2Flowed = act2.flowed;
+  if (!world.supported || act1.visible) updateAct1();
+  if (!world.supported || act2.visible) {
+    const flowDeci = Math.round(act2.flowPerSecond() * 10);
+    if (flowDeci !== lastA2FlowDeci) {
+      lastA2FlowDeci = flowDeci;
+      setText(a2Flow, (flowDeci / 10).toFixed(1));
+    }
+    appState.act2Flowed = act2.flowed;
+  }
   if (!world.supported) updateAct3();
-  updateAct4();
+  if (!world.supported || act4.visible) {
+    updateAct4();
+  } else if (act4View3D) {
+    world.setAct4Focus(0, 1.0);
+  }
   if (sandAudio.enabled) {
     sandAudio.setActivity(world.supported ? world.activity() : (fallbackEngine?.activity() ?? 0));
   }
