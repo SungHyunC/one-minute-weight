@@ -1,0 +1,768 @@
+// 4막 3D 뷰 · 온전한 1분 — "지금, 아무것도 하지 않는 60초."
+// 이중 곡면 붕규산 유리구 + 샴페인 브러시드 황동 원판 & 3개 건축 기둥 + 바닥 커스틱 반사광.
+// 실제 1,200알의 3D 석영 금빛 규사가 해석적 유리 내벽(HourglassShape)과 목 게이트(0.05초/알)를 통과해
+// 1,200/1,200알이 물리적으로 완전히 목 아래로 빠져나갔을 때만 1분 완료를 선언한다.
+
+import * as THREE from 'three';
+import {
+  fmtCount,
+  GRAIN_R_MAX,
+  GRAIN_R_MIN,
+  GRAINS_PER_MINUTE,
+  SECONDS_PER_GRAIN,
+} from '../core/config';
+import { clamp, easeInOutCubic, rand, TAU } from '../core/util';
+import { FLAG_RELEASED, GrainSystem, randomGrain } from '../physics/grains';
+import { HourglassShape } from '../physics/hourglass';
+import { createCausticDisc, createLightBeamMesh } from './atmosphere';
+import type { MaterialLibrary } from './materials';
+import { drawHudBox } from './act1View';
+import type { ActPointerEvent, ActView, DebugContext } from './types';
+
+export type HourglassPhase = 'idle' | 'flipping' | 'running' | 'done';
+
+export const PHRASES = [
+  '아무 알림도 울리지 않습니다.',
+  '생각보다 1분은 넉넉합니다.',
+  '손을 멈추니, 시간이 눈에 보입니다.',
+  '방금 온전한 1분이 당신의 것이 되었습니다.',
+];
+
+const FLIP_DURATION = 1.45;
+const GRAVITY = 1800;
+/** 알갱이 중심이 목 평면 아래로 반지름의 2배 이상 내려가야 '통과(passed)'로 판정 */
+const PASS_DEPTH = 2.0;
+
+// 정규 물리 유리 형상 (1,200알이 한쪽 유리구의 약 56%를 여유 있게 채우며 목 막힘 없이 통과)
+const GLASS_H = 142;
+const GLASS_MAX_HALF = 86;
+const GLASS_NECK_HALF = 4.4;
+const PX_TO_3D = 0.0155; // 전체 높이 약 4.4 3D units (프레임 포함 약 5.0)
+
+export class Act4View implements ActView {
+  readonly id = 4;
+  readonly root = new THREE.Group();
+  // 180° 회전 외접원까지 여유 확보 → 데스크톱/모바일/동적 리사이즈 시 0px 잘림
+  readonly boundsW = 5.4;
+  readonly boundsH = 5.8;
+  visible = false;
+  reduced = false;
+
+  readonly sys: GrainSystem;
+  readonly shape: HourglassShape;
+
+  phase: HourglassPhase = 'idle';
+  speed: 1 | 5 = 1;
+  sandTime = 0;
+  /** 게이트 통과 허가 수 (gated) */
+  released = 0;
+  /** 실제로 목 아래로 물리 통과한 알갱이 수 (passed) */
+  passed = 0;
+  elapsed = 0;
+  speedPath: (1 | 5)[] = [];
+  stillness = 100;
+
+  onPhase: ((phase: HourglassPhase) => void) | null = null;
+  onComplete: (() => void) | null = null;
+
+  private readonly mats: MaterialLibrary;
+  private readonly outerRig = new THREE.Group(); // 시차·검사 기울임·부유
+  private readonly spinner = new THREE.Group(); // 180° Z 회전하는 모래시계 본체
+  private readonly hitTargets: THREE.Object3D[] = [];
+  private readonly instanced: THREE.InstancedMesh;
+  private readonly streamMesh: THREE.Mesh;
+  private readonly streamMat: THREE.ShaderMaterial;
+  private readonly causticMat: THREE.ShaderMaterial;
+  private readonly auraBeamMat: THREE.ShaderMaterial;
+  private readonly warmLight: THREE.PointLight;
+  private readonly dummy = new THREE.Object3D();
+
+  /** 유리 회전각 (rad, 2D 물리 중력 회전과 1:1 동기화) */
+  private angle = 0;
+  private flipFrom = 0;
+  private flipT = 0;
+  /** 현재 모래가 담겨 있는(위쪽이 될) 유리구의 로컬 y 부호 */
+  private upstream: 1 | -1 = 1;
+  private initialized = false;
+
+  // 흔들림 스프링 + 고요함 지수
+  private ox = 0;
+  private oy = 0;
+  private ovx = 0;
+  private ovy = 0;
+  private agitation = 0;
+  private flowActivity = 0;
+  private stall = 0;
+  private lastPassed = 0;
+
+  // 인터랙션 (3D 검사 틸트 + 클릭 뒤집기 + 포인터 흔들림 감지)
+  private inspectYaw = 0;
+  private inspectPitch = 0.08;
+  private targetYaw = 0;
+  private targetPitch = 0.08;
+  private lastPtr = { x: 0, y: 0, t: -1 };
+  private downPos: { x: number; y: number } | null = null;
+
+  constructor(mats: MaterialLibrary, _mobile: boolean) {
+    this.mats = mats;
+    this.shape = new HourglassShape(GLASS_H, GLASS_MAX_HALF, GLASS_NECK_HALF);
+    this.sys = new GrainSystem({ capacity: GRAINS_PER_MINUTE, iterations: 3, maxSpeed: 620 });
+    this.sys.massScaling = 0.35;
+    this.sys.wallFriction = 0.42;
+    this.sys.constraintHook = this.hourglassConstraint;
+    this.sys.configureGrid(-GLASS_MAX_HALF - 24, -GLASS_H - 24, GLASS_MAX_HALF + 24, GLASS_H + 24, GRAIN_R_MAX);
+
+    this.root.add(this.outerRig);
+    this.outerRig.add(this.spinner);
+
+    // 1) 3D 이중 곡면 붕규산 유리구 + 브러시드 황동 건축 프레임
+    this.buildHourglassMasterpiece();
+
+    // 2) 1,200알 3D 석영 금빛 규사 InstancedMesh (모래시계 본체 내부에 부착되어 함께 180° 회전!)
+    const grainGeo = new THREE.OctahedronGeometry(1, 0);
+    this.instanced = new THREE.InstancedMesh(grainGeo, mats.sand, GRAINS_PER_MINUTE);
+    this.instanced.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.instanced.count = 0;
+    this.instanced.frustumCulled = false;
+    const initCol = new THREE.Color('#E6B873');
+    for (let i = 0; i < GRAINS_PER_MINUTE; i++) this.instanced.setColorAt(i, initCol);
+    if (this.instanced.instanceColor) this.instanced.instanceColor.needsUpdate = true;
+    this.spinner.add(this.instanced);
+
+    // 3) 목을 통과하는 가느다란 황금빛 연속 모래 실줄기 글로우 (실제 낙하 중일 때만 은은하게 점등)
+    const streamH = GLASS_H * PX_TO_3D * 0.92;
+    const streamGeo = new THREE.CylinderGeometry(0.022, 0.016, streamH, 12, 1, true);
+    this.streamMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uColor: { value: new THREE.Color('#FFE6B3') },
+        uTime: { value: 0 },
+        uOpacity: { value: 0 },
+      },
+      vertexShader: /* glsl */ `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform vec3 uColor;
+        uniform float uTime;
+        uniform float uOpacity;
+        varying vec2 vUv;
+        void main() {
+          float fadeEnds = smoothstep(0.0, 0.14, vUv.y) * smoothstep(1.0, 0.88, vUv.y);
+          float sparkle = 0.72 + 0.28 * sin(vUv.y * 42.0 + uTime * 16.0);
+          gl_FragColor = vec4(uColor * 1.35, fadeEnds * sparkle * uOpacity);
+        }
+      `,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+    });
+    this.streamMesh = new THREE.Mesh(streamGeo, this.streamMat);
+    this.streamMesh.position.set(0, -streamH * 0.5, 0);
+    this.outerRig.add(this.streamMesh);
+
+    // 4) 모래시계 주위의 몽환적 황금 후광(1분이 지날수록 점점 따뜻해진다)
+    const aura = createLightBeamMesh(1.35, 1.95, 5.2, '#F7D08A', 0.085);
+    aura.mesh.position.set(0, 0.1, -0.4);
+    this.auraBeamMat = aura.material;
+    this.root.add(aura.mesh);
+
+    this.warmLight = new THREE.PointLight('#F5C478', 1.4, 7.5, 1.7);
+    this.warmLight.position.set(0, 0.2, 1.2);
+    this.root.add(this.warmLight);
+
+    // 5) 바닥 흑요석 유리 커스틱 반사 원판
+    const baseY = -(GLASS_H * PX_TO_3D + 0.36);
+    const caustic = createCausticDisc(2.25, '#F0C074');
+    caustic.mesh.position.set(0, baseY, 0);
+    this.causticMat = caustic.material;
+    this.causticMat.uniforms.uIntensity.value = 0.44;
+    this.root.add(caustic.mesh);
+  }
+
+  private buildHourglassMasterpiece(): void {
+    const H3 = GLASS_H * PX_TO_3D;
+    const maxR3 = GLASS_MAX_HALF * PX_TO_3D;
+    const glassPad = 0.065;
+
+    // 1) HourglassShape 해석적 프로파일에서 64각 3D 유리구 LatheGeometry 직접 생성
+    const samples = 76;
+    const pts: THREE.Vector2[] = [];
+    for (let k = 0; k <= samples; k++) {
+      const py = -GLASS_H + (2 * GLASS_H * k) / samples;
+      const r = this.shape.halfWidth(Math.abs(py)) * PX_TO_3D + glassPad;
+      const y3 = -py * PX_TO_3D;
+      pts.push(new THREE.Vector2(r, y3));
+    }
+    const glassGeo = new THREE.LatheGeometry(pts, 64);
+
+    // 외벽 굴절 유리
+    const glassOuter = new THREE.Mesh(glassGeo, this.mats.glass);
+    glassOuter.renderOrder = 3;
+    this.spinner.add(glassOuter);
+    this.hitTargets.push(glassOuter);
+
+    // 내벽 두께감 반사 셸
+    const glassInner = new THREE.Mesh(glassGeo, this.mats.glassInner);
+    glassInner.scale.set(0.955, 0.992, 0.955);
+    glassInner.renderOrder = 2;
+    this.spinner.add(glassInner);
+
+    // 샴페인 프레넬 림 글로우
+    const rimGlow = new THREE.Mesh(glassGeo, this.mats.fresnelRim);
+    rimGlow.scale.set(1.006, 1.002, 1.006);
+    rimGlow.renderOrder = 4;
+    this.spinner.add(rimGlow);
+
+    // 2) 상·하단 샴페인 브러시드 황동 원판 (베벨 + 장식 링 + 흑요석 내측 쿠션)
+    const capR = maxR3 + 0.34;
+    for (const sign of [-1, 1]) {
+      const capGroup = new THREE.Group();
+      capGroup.position.y = sign * (H3 + 0.12);
+
+      // 메인 황동 원판
+      const mainPlate = new THREE.Mesh(new THREE.CylinderGeometry(capR, capR, 0.14, 64), this.mats.brass);
+      capGroup.add(mainPlate);
+      this.hitTargets.push(mainPlate);
+
+      // 외측 베벨 스텝 원판
+      const outerStep = new THREE.Mesh(
+        new THREE.CylinderGeometry(capR * 0.94, capR * 0.98, 0.08, 64),
+        this.mats.brassDark,
+      );
+      outerStep.position.y = sign * 0.095;
+      capGroup.add(outerStep);
+
+      // 유리 시트 흑요석 완충 링
+      const seat = new THREE.Mesh(new THREE.CylinderGeometry(maxR3 * 0.92, maxR3 * 0.92, 0.055, 56), this.mats.obsidian);
+      seat.position.y = -sign * 0.085;
+      capGroup.add(seat);
+
+      // 미세 장식 황동 테두리 링
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(capR + 0.008, 0.022, 14, 72), this.mats.brass);
+      ring.rotation.x = Math.PI / 2;
+      ring.position.y = -sign * 0.02;
+      capGroup.add(ring);
+
+      this.spinner.add(capGroup);
+    }
+
+    // 3) 3개의 슬림한 브러시드 황동 건축 기둥 (정면 모래 흐름을 가리지 않는 30° / 150° / 270° 배치)
+    const pillarR = capR - 0.13;
+    const pillarH = (H3 + 0.12) * 2;
+    const angles = [Math.PI / 6, (5 * Math.PI) / 6, (3 * Math.PI) / 2];
+    for (const a of angles) {
+      const px = Math.cos(a) * pillarR;
+      const pz = Math.sin(a) * pillarR;
+      const pillar = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, pillarH, 16), this.mats.brass);
+      pillar.position.set(px, 0, pz);
+      this.spinner.add(pillar);
+
+      // 기둥 상·하·중앙 미세 칼라 장식
+      for (const cy of [-H3 * 0.95, 0, H3 * 0.95]) {
+        const collar = new THREE.Mesh(new THREE.TorusGeometry(0.052, 0.015, 10, 20), this.mats.brassDark);
+        collar.rotation.x = Math.PI / 2;
+        collar.position.set(px, cy, pz);
+        this.spinner.add(collar);
+      }
+    }
+  }
+
+  prewarm(): void {
+    this.ensureInit();
+  }
+
+  private ensureInit(): void {
+    if (this.initialized) return;
+    this.initialized = true;
+    this.fillBulb(1);
+  }
+
+  private fillBulb(side: 1 | -1): void {
+    const sys = this.sys;
+    sys.clear();
+    const rAvg = (GRAIN_R_MIN + GRAIN_R_MAX) / 2;
+    const dx = rAvg * 2.02;
+    const dy = rAvg * 1.78;
+    let row = 0;
+    for (let ay = GLASS_H - rAvg - 2; ay >= 8 && sys.count < GRAINS_PER_MINUTE; ay -= dy) {
+      const hw = this.shape.halfWidth(ay) - rAvg - 1.2;
+      const off = row % 2 ? dx / 2 : 0;
+      for (let x = -hw + off; x <= hw && sys.count < GRAINS_PER_MINUTE; x += dx) {
+        const g = randomGrain(1, GRAIN_R_MIN, GRAIN_R_MAX);
+        sys.add(x + rand(-0.2, 0.2), ay * side, Math.min(g.r, rAvg * 1.08), g.c);
+      }
+      row++;
+    }
+    // 혹시 1,200알보다 적게 채워졌으면 남은 알 보충
+    while (sys.count < GRAINS_PER_MINUTE) {
+      const ay = rand(18, GLASS_H - 12);
+      const hw = Math.max(4, this.shape.halfWidth(ay) - rAvg - 2);
+      const g = randomGrain(1, GRAIN_R_MIN, GRAIN_R_MAX);
+      sys.add(rand(-hw, hw), ay * side, Math.min(g.r, rAvg * 1.05), g.c);
+    }
+    this.setLocalGravity();
+    for (let k = 0; k < 150; k++) sys.step(1 / 120);
+  }
+
+  private setLocalGravity(): void {
+    const c = Math.cos(this.angle);
+    const s = Math.sin(this.angle);
+    this.sys.gx = GRAVITY * s;
+    this.sys.gy = GRAVITY * c;
+  }
+
+  remaining(): number {
+    if (this.phase === 'done') return 0;
+    return Math.max(0, 60 - this.sandTime);
+  }
+
+  phraseIndex(): number {
+    return Math.min(3, Math.floor(this.sandTime / 15));
+  }
+
+  flip(): boolean {
+    this.ensureInit();
+    if (this.phase === 'flipping' || this.phase === 'running') return false;
+    let mean = 0;
+    for (let i = 0; i < this.sys.count; i++) mean += this.sys.y[i];
+    this.upstream = mean >= 0 ? 1 : -1;
+    for (let i = 0; i < this.sys.count; i++) this.sys.flags[i] &= ~FLAG_RELEASED;
+
+    this.sandTime = 0;
+    this.released = 0;
+    this.passed = 0;
+    this.lastPassed = 0;
+    this.stall = 0;
+    this.elapsed = 0;
+    this.speedPath = [];
+    this.stillness = 100;
+    this.agitation = 0;
+    this.flipFrom = this.angle;
+    this.flipT = 0;
+    this.sys.wake();
+
+    if (this.reduced) {
+      this.angle = this.flipFrom + Math.PI;
+      this.normalizeAngle();
+      this.setLocalGravity();
+      this.setPhase('running');
+    } else {
+      this.setPhase('flipping');
+    }
+    return true;
+  }
+
+  private normalizeAngle(): void {
+    this.angle = ((this.angle % TAU) + TAU) % TAU;
+  }
+
+  setSpeed(speed: 1 | 5): void {
+    this.speed = speed;
+    if (this.phase === 'running') this.noteSpeed();
+  }
+
+  private noteSpeed(): void {
+    if (this.speedPath[this.speedPath.length - 1] !== this.speed) {
+      this.speedPath.push(this.speed);
+    }
+  }
+
+  private setPhase(p: HourglassPhase): void {
+    this.phase = p;
+    if (p === 'running') this.noteSpeed();
+    this.onPhase?.(p);
+  }
+
+  distracted(penalty: number): void {
+    if (this.phase !== 'running') return;
+    this.stillness = Math.max(0, this.stillness - penalty);
+  }
+
+  private hourglassConstraint = (): void => {
+    this.shape.constrain(this.sys, this.sys.wallFriction);
+    this.shape.gate(this.sys, this.upstream);
+  };
+
+  private countPassed(): void {
+    let p = 0;
+    const n = this.sys.count;
+    const Y = this.sys.y;
+    const R = this.sys.r;
+    const down = -this.upstream;
+    for (let i = 0; i < n; i++) {
+      if (Y[i] * down > R[i] * PASS_DEPTH) p++;
+    }
+    this.passed = p;
+  }
+
+  step(dt: number): void {
+    if (!this.visible) return;
+    if (!this.initialized) this.ensureInit();
+    const sys = this.sys;
+
+    // 모션 줄이기에서도 60초/12초 체험과 완료는 정직하게 동작해야 한다
+    if (this.reduced && this.phase === 'running') {
+      this.elapsed += dt;
+      this.sandTime = Math.min(60, this.sandTime + dt * this.speed);
+      const target =
+        this.sandTime >= 60
+          ? GRAINS_PER_MINUTE
+          : Math.min(GRAINS_PER_MINUTE, Math.floor(this.sandTime / SECONDS_PER_GRAIN) + 1);
+      while (this.released < target) {
+        const i = this.shape.nearestToGate(sys, this.upstream);
+        if (i < 0) {
+          this.released = target;
+          break;
+        }
+        sys.flags[i] |= FLAG_RELEASED;
+        // 모션 줄이기: 알갱이를 바로 아래쪽 유리구로 이동
+        sys.y[i] = -this.upstream * rand(14, GLASS_H - 12);
+        const hw = Math.max(4, this.shape.halfWidth(Math.abs(sys.y[i])) - 4);
+        sys.x[i] = rand(-hw * 0.7, hw * 0.7);
+        sys.px[i] = sys.x[i];
+        sys.py[i] = sys.y[i];
+        this.released++;
+      }
+      this.countPassed();
+      if (this.sandTime >= 60 && this.passed >= GRAINS_PER_MINUTE) {
+        this.setPhase('done');
+        this.onComplete?.();
+      }
+      return;
+    }
+
+    // 1) 뒤집기 180° 회전
+    if (this.phase === 'flipping') {
+      this.flipT += dt / FLIP_DURATION;
+      const t = Math.min(1, this.flipT);
+      this.angle = this.flipFrom + Math.PI * easeInOutCubic(t);
+      if (t >= 1) {
+        this.angle = this.flipFrom + Math.PI;
+        this.normalizeAngle();
+        this.setPhase('running');
+      }
+      sys.wake();
+    }
+
+    this.setLocalGravity();
+    if (this.speed === 5 && this.phase === 'running') {
+      sys.gx *= 1.85;
+      sys.gy *= 1.85;
+    }
+
+    // 흔들림 스프링 복원력 + 모래 관성력
+    const kSpring = 95;
+    const cDamp = 10;
+    const ax = -kSpring * this.ox - cDamp * this.ovx;
+    const ay = -kSpring * this.oy - cDamp * this.ovy;
+    this.ovx += ax * dt;
+    this.ovy += ay * dt;
+    this.ox += this.ovx * dt;
+    this.oy += this.ovy * dt;
+    if (Math.abs(ax) > 1 || Math.abs(ay) > 1) {
+      const c = Math.cos(this.angle);
+      const s = Math.sin(this.angle);
+      sys.gx -= (ax * c + ay * s) * 0.85;
+      sys.gy -= (-ax * s + ay * c) * 0.85;
+    }
+
+    // 2) 게이트 제어: 정확히 0.05초(모래 시간)마다 1알씩 허가 → 1,200알 = 60초
+    if (this.phase === 'running') {
+      this.elapsed += dt;
+      this.sandTime = Math.min(60, this.sandTime + dt * this.speed);
+      const target =
+        this.sandTime >= 60
+          ? GRAINS_PER_MINUTE
+          : Math.min(GRAINS_PER_MINUTE, Math.floor(this.sandTime / SECONDS_PER_GRAIN) + 1);
+      while (this.released < target) {
+        const i = this.shape.nearestToGate(sys, this.upstream);
+        if (i < 0) {
+          this.released = target;
+          break;
+        }
+        sys.flags[i] |= FLAG_RELEASED;
+        const kick = this.speed === 5 ? 190 : 84;
+        sys.addVelocity(i, 0, -this.upstream * kick, dt);
+        this.released++;
+        this.flowActivity = Math.min(1, this.flowActivity + 0.06);
+      }
+
+      if (this.sandTime >= 60) {
+        for (let i = 0; i < sys.count; i++) sys.flags[i] |= FLAG_RELEASED;
+      }
+
+      // 목 위 아치(막힘)를 깨는 미세 진동 + 60초 도달 후 잔여 알 유도
+      const neckZone = GLASS_NECK_HALF * 5;
+      for (let i = 0; i < sys.count; i++) {
+        const ay = sys.y[i] * this.upstream;
+        if (ay > 0 && ay < neckZone) {
+          if (Math.random() < 0.04) {
+            sys.addVelocity(i, -sys.x[i] * 2.2 + rand(-18, 18), -this.upstream * 24, dt);
+          }
+        }
+        // 60초 이후 위쪽 구에 남은 마지막 몇 알이 목으로 부드럽게 모이도록 유도
+        if (this.sandTime >= 60 && ay > -sys.r[i] * PASS_DEPTH) {
+          const pull = this.stall > 0.35 ? 160 : 48;
+          sys.addVelocity(i, -sys.x[i] * 3.8, -this.upstream * pull, dt);
+        }
+      }
+      sys.wake();
+    }
+
+    sys.step(dt);
+
+    // 3) 물리적 통과 수(passed) 집계 — 1,200/1,200알 모두 빠져나갔을 때만 완료!
+    if (this.phase === 'running') {
+      this.countPassed();
+      if (this.passed === this.lastPassed) {
+        this.stall += dt;
+      } else {
+        this.stall = 0;
+        this.lastPassed = this.passed;
+      }
+      // 혹시 5×에서 마지막 1~2알이 목 근처에서 오래 걸리면 한 번 더 아래로 밀어 통과 보장
+      if (this.sandTime >= 60 && this.stall > 0.8 && this.passed < GRAINS_PER_MINUTE) {
+        for (let i = 0; i < sys.count; i++) {
+          if (sys.y[i] * -this.upstream <= sys.r[i] * PASS_DEPTH) {
+            sys.x[i] *= 0.3;
+            sys.y[i] = -this.upstream * (sys.r[i] * (PASS_DEPTH + 1.2));
+            sys.px[i] = sys.x[i];
+            sys.py[i] = sys.y[i];
+          }
+        }
+        this.countPassed();
+      }
+      if (this.passed >= GRAINS_PER_MINUTE) {
+        this.setPhase('done');
+        this.onComplete?.();
+      }
+    }
+
+    // 고요함 지수 감쇠/안정화
+    this.agitation *= 0.92;
+    this.flowActivity *= 0.95;
+  }
+
+  sync(elapsed: number, frameDt: number, pointerNdcX: number, pointerNdcY: number): void {
+    if (!this.initialized) this.ensureInit();
+
+    const lerp = Math.min(1, frameDt * 6);
+    const baseYaw = this.reduced ? 0 : pointerNdcX * 0.16 + this.targetYaw;
+    const basePitch = this.reduced ? 0.06 : 0.08 + pointerNdcY * 0.08 + this.targetPitch;
+    this.inspectYaw += (baseYaw - this.inspectYaw) * lerp;
+    this.inspectPitch += (basePitch - this.inspectPitch) * lerp;
+
+    // 뒤집기 중 공중 부유 + 우아한 3D 입체 틸트
+    const flipArc = this.phase === 'flipping' ? Math.sin(Math.PI * clamp(this.flipT, 0, 1)) : 0;
+    const floatY = this.reduced ? 0 : Math.sin(elapsed * 1.05) * 0.045 + flipArc * 0.34;
+    const flipTiltX = flipArc * 0.26;
+    const flipTiltY = flipArc * 0.32;
+
+    this.outerRig.position.set(this.ox * PX_TO_3D * 0.6, floatY - this.oy * PX_TO_3D * 0.6, flipArc * 0.35);
+    this.outerRig.rotation.set(this.inspectPitch + flipTiltX, this.inspectYaw + flipTiltY, 0);
+
+    // 모래시계 본체 Z축 180° 회전 (물리 중력 각도와 1:1 일치!)
+    this.spinner.rotation.z = -this.angle;
+
+    // 1분 진행도에 따라 모래시계 주변 황금 후광이 점점 따뜻하고 깊어짐
+    const prog = this.phase === 'done' ? 1 : this.phase === 'running' ? clamp(this.sandTime / 60, 0, 1) : 0.15;
+    this.auraBeamMat.uniforms.uTime.value = elapsed;
+    this.auraBeamMat.uniforms.uOpacity.value = 0.065 + prog * 0.095;
+    this.causticMat.uniforms.uTime.value = elapsed;
+    this.causticMat.uniforms.uIntensity.value = 0.36 + prog * 0.28;
+    this.warmLight.intensity = 1.25 + prog * 1.15;
+
+    // 가느다란 황금빛 연속 모래 실줄기 표시 (running 중이고 아직 통과 중일 때)
+    const flowing = this.phase === 'running' && this.passed < GRAINS_PER_MINUTE - 4;
+    const targetStreamOp = flowing && !this.reduced ? 0.72 : 0;
+    const curOp = this.streamMat.uniforms.uOpacity.value as number;
+    this.streamMat.uniforms.uOpacity.value = curOp + (targetStreamOp - curOp) * Math.min(1, frameDt * 8);
+    this.streamMat.uniforms.uTime.value = elapsed;
+    this.streamMesh.visible = (this.streamMat.uniforms.uOpacity.value as number) > 0.01;
+
+    // 1,200알 3D 석영 금빛 규사 InstancedMesh 동기화 (원형 유리구 내부 3D 볼륨 채움!)
+    const n = this.sys.count;
+    const X = this.sys.x;
+    const Y = this.sys.y;
+    const R = this.sys.r;
+    const C = this.sys.color;
+    const ZS = this.sys.zSeed;
+    const RS = this.sys.rotSeed;
+    const palette = this.mats.sandColors;
+    const dummy = this.dummy;
+
+    for (let i = 0; i < n; i++) {
+      const px = X[i];
+      const py = Y[i];
+      const r = R[i];
+      const hw = Math.max(0.5, this.shape.halfWidth(Math.abs(py)) - r);
+      const zAvailPx = Math.sqrt(Math.max(0, hw * hw - px * px));
+      // 원형 유리구 내벽 안쪽으로 꽉 차는 진짜 3D 부피감
+      const wz = ZS[i] * zAvailPx * PX_TO_3D * 0.78;
+      const wx = px * PX_TO_3D;
+      const wy = -py * PX_TO_3D;
+
+      const s = r * PX_TO_3D * 1.52;
+      dummy.position.set(wx, wy, wz);
+      const rot = RS[i];
+      dummy.rotation.set(rot, rot * 1.41, rot * 0.67);
+      dummy.scale.set(s * 1.08, s * 0.96, s * 1.04);
+      dummy.updateMatrix();
+      this.instanced.setMatrixAt(i, dummy.matrix);
+
+      const tone = C[i] & 15;
+      this.instanced.setColorAt(i, palette[Math.min(palette.length - 1, tone)]);
+    }
+    this.instanced.count = n;
+    this.instanced.instanceMatrix.needsUpdate = true;
+    if (this.instanced.instanceColor) this.instanced.instanceColor.needsUpdate = true;
+  }
+
+  activity(): number {
+    if (!this.visible || this.reduced) return 0;
+    if (this.phase === 'running') return clamp(0.28 + this.flowActivity * 0.5, 0, 0.85);
+    if (this.phase === 'flipping') return 0.5;
+    return 0;
+  }
+
+  onPointerDown(e: ActPointerEvent): boolean {
+    this.downPos = { x: e.clientX, y: e.clientY };
+    // 스크롤을 방해하지 않기 위해 false 반환 (짧은 탭은 onPointerUp에서 뒤집기 실행)
+    return false;
+  }
+
+  onPointerMove(e: ActPointerEvent): void {
+    const now = performance.now();
+    // 부드러운 3D 검사 틸트
+    this.targetYaw = clamp(e.localX * 0.08, -0.22, 0.22);
+    this.targetPitch = clamp(-e.localY * 0.05, -0.14, 0.14);
+
+    // 거센 흔들림 감지 → 모래시계 관성 흔들림 + 고요함 지수 반응
+    if (this.lastPtr.t > 0 && this.phase === 'running' && !this.reduced) {
+      const dt = Math.max(0.01, (now - this.lastPtr.t) / 1000);
+      const vx = (e.clientX - this.lastPtr.x) / dt;
+      const vy = (e.clientY - this.lastPtr.y) / dt;
+      const spd = Math.hypot(vx, vy);
+      if (spd > 680) {
+        const excess = Math.min(1, (spd - 680) / 1800);
+        this.ovx += clamp(vx * 0.035, -80, 80);
+        this.ovy += clamp(vy * 0.035, -80, 80);
+        this.agitation = Math.min(1, this.agitation + excess * 0.35);
+        this.stillness = Math.max(0, this.stillness - excess * 1.65);
+        this.sys.wake();
+      }
+    }
+    this.lastPtr = { x: e.clientX, y: e.clientY, t: now };
+  }
+
+  onPointerUp(e: ActPointerEvent): void {
+    if (!this.downPos) return;
+    const dist = Math.hypot(e.clientX - this.downPos.x, e.clientY - this.downPos.y);
+    this.downPos = null;
+    if (dist < 14 && (this.phase === 'idle' || this.phase === 'done')) {
+      // 모래시계 직접 클릭/탭으로 뒤집기 시작!
+      const hits = e.raycaster.intersectObjects(this.hitTargets, false);
+      if (hits.length > 0 || (Math.abs(e.localX) < 1.9 && Math.abs(e.localY) < 2.6)) {
+        this.flip();
+      }
+    }
+  }
+
+  onPointerLeave(): void {
+    this.targetYaw = 0;
+    this.targetPitch = 0;
+    this.lastPtr.t = -1;
+    this.downPos = null;
+  }
+
+  onKeyDown(e: KeyboardEvent): void {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      this.flip();
+    }
+  }
+
+  drawDebug(dbg: DebugContext): void {
+    const { ctx, project, rect, fps } = dbg;
+    ctx.save();
+
+    // 유리 내벽 프로파일 투영 (회전 반영)
+    const c = Math.cos(this.angle);
+    const s = Math.sin(this.angle);
+    const toLocal = (px: number, py: number) => {
+      const rx = px * c - py * s;
+      const ry = px * s + py * c;
+      return project(rx * PX_TO_3D, -ry * PX_TO_3D, 0);
+    };
+
+    ctx.strokeStyle = 'rgba(230, 184, 115, 0.85)';
+    ctx.lineWidth = 1.4;
+    for (const side of [-1, 1]) {
+      ctx.beginPath();
+      for (let k = 0; k <= 40; k++) {
+        const py = -GLASS_H + (2 * GLASS_H * k) / 40;
+        const px = side * this.shape.halfWidth(Math.abs(py));
+        const p = toLocal(px, py);
+        if (k === 0) ctx.moveTo(p.x, p.y);
+        else ctx.lineTo(p.x, p.y);
+      }
+      ctx.stroke();
+    }
+
+    // 목 게이트 평면 표시
+    const gL = toLocal(-GLASS_NECK_HALF * 2.5, 0);
+    const gR = toLocal(GLASS_NECK_HALF * 2.5, 0);
+    ctx.strokeStyle = '#FF453A';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(gL.x, gL.y);
+    ctx.lineTo(gR.x, gR.y);
+    ctx.stroke();
+
+    const lines = [
+      `ACT 04 · 3D HOURGLASS GATE PHYSICS`,
+      `FPS: ${fps.toFixed(0)}  PHASE: ${this.phase.toUpperCase()} (${this.speed}x)`,
+      `GATED: ${fmtCount(this.released)} / ${fmtCount(GRAINS_PER_MINUTE)}  PASSED: ${fmtCount(this.passed)} / ${fmtCount(GRAINS_PER_MINUTE)}`,
+      `STILLNESS: ${Math.round(this.stillness)}  STEP: ${this.sys.lastStepMs.toFixed(2)}ms`,
+    ];
+    drawHudBox(ctx, rect.left + 12, rect.top + 12, lines);
+    ctx.restore();
+  }
+
+  reset(): void {
+    this.phase = 'idle';
+    this.sandTime = 0;
+    this.released = 0;
+    this.passed = 0;
+    this.lastPassed = 0;
+    this.stall = 0;
+    this.elapsed = 0;
+    this.speedPath = [];
+    this.stillness = 100;
+    this.agitation = 0;
+    this.angle = 0;
+    this.upstream = 1;
+    this.ox = this.oy = this.ovx = this.ovy = 0;
+    this.targetYaw = this.targetPitch = 0;
+    if (this.initialized) this.fillBulb(1);
+    this.onPhase?.('idle');
+  }
+
+  dispose(): void {
+    this.instanced.geometry.dispose();
+    this.streamMesh.geometry.dispose();
+    this.streamMat.dispose();
+    this.causticMat.dispose();
+    this.auraBeamMat.dispose();
+    this.root.traverse((obj) => {
+      if (obj instanceof THREE.Mesh && obj !== this.instanced && obj !== this.streamMesh) {
+        obj.geometry.dispose();
+      }
+    });
+  }
+}

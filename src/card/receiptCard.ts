@@ -188,7 +188,7 @@ function drawStamp(ctx: CanvasRenderingContext2D, cx: number, cy: number, r: num
   if (!g) return;
   g.scale(scale, scale);
   g.translate(size / 2, size / 2);
-  const ink = COLORS.sand[3];
+  const ink = COLORS.gold;
   g.strokeStyle = ink;
   g.fillStyle = ink;
   g.lineWidth = 5;
@@ -263,8 +263,8 @@ function drawStamp(ctx: CanvasRenderingContext2D, cx: number, cy: number, r: num
   ctx.save();
   ctx.translate(cx, cy);
   ctx.rotate(-0.17);
-  ctx.globalAlpha = 0.82;
-  ctx.globalCompositeOperation = 'multiply';
+  ctx.globalAlpha = 0.88;
+  ctx.globalCompositeOperation = 'source-over';
   ctx.drawImage(off, -size / 2, -size / 2, size, size);
   ctx.restore();
 }
@@ -281,15 +281,32 @@ export async function renderCard(canvas: HTMLCanvasElement, data: CardData, scal
   const M = 72;
   const W = CARD_W;
 
-  // 종이
-  ctx.fillStyle = COLORS.paper;
+  // 미드나잇 옵시디언 & 샴페인 골드 아카이브 카드 배경
+  const bg = ctx.createLinearGradient(0, 0, W, CARD_H);
+  bg.addColorStop(0, '#0C0D15');
+  bg.addColorStop(0.55, '#111019');
+  bg.addColorStop(1, '#08090E');
+  ctx.fillStyle = bg;
   ctx.fillRect(0, 0, W, CARD_H);
-  ctx.strokeStyle = COLORS.line;
+
+  // 은은한 샴페인 스포트라이트 빛무리
+  const aura = ctx.createRadialGradient(W * 0.78, 280, 20, W * 0.78, 280, 620);
+  aura.addColorStop(0, 'rgba(230, 184, 115, 0.13)');
+  aura.addColorStop(0.55, 'rgba(200, 138, 68, 0.04)');
+  aura.addColorStop(1, 'rgba(8, 9, 14, 0)');
+  ctx.fillStyle = aura;
+  ctx.fillRect(0, 0, W, CARD_H);
+
+  // 이중 샴페인 골드 헤어라인 테두리
+  ctx.strokeStyle = 'rgba(230, 184, 115, 0.34)';
   ctx.lineWidth = 2;
   ctx.strokeRect(28, 28, W - 56, CARD_H - 56);
+  ctx.strokeStyle = 'rgba(230, 184, 115, 0.12)';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(38, 38, W - 76, CARD_H - 76);
 
   // 머리글
-  ctx.fillStyle = COLORS.ink;
+  ctx.fillStyle = COLORS.gold;
   ctx.font = `600 24px ${FONT_MONO}`;
   ctx.textBaseline = 'alphabetic';
   ctx.textAlign = 'left';
@@ -298,8 +315,8 @@ export async function renderCard(canvas: HTMLCanvasElement, data: CardData, scal
   ctx.fillStyle = COLORS.muted;
   ctx.font = `500 22px ${FONT_MONO}`;
   ctx.fillText(serial(data.completedAt), W - M, 98);
-  ctx.strokeStyle = COLORS.ink;
-  ctx.lineWidth = 2;
+  ctx.strokeStyle = 'rgba(230, 184, 115, 0.42)';
+  ctx.lineWidth = 1.5;
   ctx.beginPath();
   ctx.moveTo(M, 124);
   ctx.lineTo(W - M, 124);

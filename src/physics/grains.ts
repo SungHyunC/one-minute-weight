@@ -65,6 +65,9 @@ export class GrainSystem {
   /** 장면에서 자유롭게 쓰는 보조 값 (예: 페이드 진행도) */
   readonly aux: Float32Array;
   readonly touch: Uint8Array;
+  /** 3D 볼륨 깊이 시드 (-1..1) 및 결정 회전 시드 (0..2π) — swap-remove 시에도 알갱이 고유 3D 위치 유지 */
+  readonly zSeed: Float32Array;
+  readonly rotSeed: Float32Array;
 
   // 물리 파라미터
   gx = 0;
@@ -136,6 +139,8 @@ export class GrainSystem {
     this.flags = new Uint8Array(n);
     this.aux = new Float32Array(n);
     this.touch = new Uint8Array(n);
+    this.zSeed = new Float32Array(n);
+    this.rotSeed = new Float32Array(n);
     this.sorted = new Int32Array(n);
     this.cellOf = new Int32Array(n);
     this.candA = new Int32Array(n * 6);
@@ -178,6 +183,10 @@ export class GrainSystem {
     this.flags[i] = 0;
     this.aux[i] = 0;
     this.touch[i] = 0;
+    // 원형 단면에 자연스럽게 퍼지는 분포 (삼각분포/사인분포 혼합)
+    const u = Math.random() * 2 - 1;
+    this.zSeed[i] = u * (0.65 + 0.35 * Math.abs(u));
+    this.rotSeed[i] = Math.random() * TAU;
     this.quietSteps = 0;
     return i;
   }
@@ -197,6 +206,8 @@ export class GrainSystem {
       this.flags[i] = this.flags[last];
       this.aux[i] = this.aux[last];
       this.touch[i] = this.touch[last];
+      this.zSeed[i] = this.zSeed[last];
+      this.rotSeed[i] = this.rotSeed[last];
     }
     this.quietSteps = 0;
   }

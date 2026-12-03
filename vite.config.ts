@@ -10,9 +10,15 @@ export default defineConfig({
     assetsDir: 'assets',
     sourcemap: false,
     cssCodeSplit: false,
+    chunkSizeWarningLimit: 700,
     modulePreload: { polyfill: false },
     rollupOptions: {
       input: 'index.html',
+      output: {
+        manualChunks: {
+          three: ['three'],
+        },
+      },
     },
   },
   server: {

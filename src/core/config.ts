@@ -1,33 +1,39 @@
-// 디자인 토큰과 물리 상수. CSS 변수(styles.css)와 같은 값을 유지한다.
+// 디자인 토큰과 물리 상수 — v2 Midnight Obsidian & Champagne Gold Edition
+// CSS 변수(styles.css)와 같은 값을 유지한다.
 
 export const COLORS = {
-  paper: '#F6F3EC',
-  paperLight: '#FBF9F4',
-  ink: '#191815',
-  muted: '#6B665D',
-  line: '#DDD6C8',
-  red: '#D94336', // 오직 2막 알림 점에만 사용
-  /** UI·카드·디버그용 모래 강조색 4톤 (알갱이 자체는 아래 SAND_TONES 10톤으로 그린다) */
-  sand: ['#C68B4B', '#B87A3D', '#D6A063', '#9F6834'] as const,
+  obsidian: '#08090E',
+  obsidianDeep: '#0B0C13',
+  twilight: '#13111A',
+  ink: '#F3EFE6',
+  muted: '#A39B8F',
+  line: 'rgba(230, 184, 115, 0.16)',
+  ruby: '#FF453A', // 오직 2막 알림 슬랩 LED에만 사용
+  champagne: '#F7DCA8',
+  gold: '#E6B873',
+  amber: '#C88A44',
+  bronze: '#9B642A',
+  /** UI·카드·디버그용 샴페인 골드 모래 강조색 4톤 */
+  sand: ['#E6B873', '#F7DCA8', '#C88A44', '#9B642A'] as const,
 };
 
 /**
- * 고운 규사(모래시계 모래) 10톤 — 밝은 석영 → 연한 베이지 → 따뜻한 규사 → 호박색 → 어두운 운모 반점.
- * SAND_WEIGHTS 는 각 톤의 출현 비율(합 1). 마지막 두 톤(어두운 광물·운모)이 합쳐 6%.
+ * 샴페인 골드·호박빛 석영 규사 10톤 (밝은 샴페인 석영 → 황금 모래 → 호박색 → 짙은 청동 운모).
+ * SAND_WEIGHTS 는 각 톤의 출현 비율(합 1).
  */
 export const SAND_TONES = [
-  '#EFE4CF',
-  '#E4D2B0',
-  '#D9BF93',
-  '#CFAA77',
-  '#C79B62',
-  '#BC8B50',
-  '#AE7C43',
-  '#98693A',
-  '#76553A',
-  '#4B4036',
+  '#FFF1CF',
+  '#F7DCA8',
+  '#EECA88',
+  '#E6B873',
+  '#DBA65C',
+  '#C88A44',
+  '#B67A38',
+  '#9B642A',
+  '#7D4E20',
+  '#5A3718',
 ] as const;
-export const SAND_WEIGHTS = [0.07, 0.11, 0.14, 0.18, 0.16, 0.13, 0.09, 0.06, 0.035, 0.025] as const;
+export const SAND_WEIGHTS = [0.06, 0.11, 0.14, 0.18, 0.16, 0.13, 0.09, 0.06, 0.04, 0.03] as const;
 
 export const FONT_SANS =
   '"Pretendard Variable", Pretendard, -apple-system, BlinkMacSystemFont, system-ui, "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", sans-serif';
@@ -35,22 +41,21 @@ export const FONT_MONO = '"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo,
 
 /** 물리 고정 타임스텝: 120Hz. 프레임마다 최대 MAX_STEPS 회까지만 따라잡아 폭발·스파이럴을 막는다. */
 export const PHYSICS_DT = 1 / 120;
-export const MAX_STEPS_PER_FRAME = 4;
-/** 한 프레임에서 허용하는 최대 경과 시간(초). 탭 전환 등으로 생긴 큰 dt 를 자른다. */
-export const MAX_FRAME_DT = 1 / 20;
+export const MAX_STEPS_PER_FRAME = 10;
+/** 한 프레임에서 허용하는 최대 경과 시간(초). 저사양/소프트웨어 WebGL에서도 실시간 속도를 유지한다. */
+export const MAX_FRAME_DT = 1 / 12;
 
 /** 1분 = 60초 = 1,200알 (0.05초당 1알) — 1막 눈금·4막 게이트·5막 카드 바코드가 모두 이 값을 쓴다 */
 export const GRAINS_PER_MINUTE = 1200;
 export const SECONDS_PER_GRAIN = 0.05;
 
 /**
- * 모래 반지름 범위 (CSS px, 데스크톱 기준) — 고운 규사.
- * 데스크톱 1.3~1.9px, 모바일은 grainScaleFor 배율(최소 0.8)로 약 1.05~1.5px.
+ * 모래 반지름 범위 (물리 로컬 단위, 데스크톱 기준) — 고운 석영 규사.
  */
-export const GRAIN_R_MIN = 1.3;
-export const GRAIN_R_MAX = 1.9;
+export const GRAIN_R_MIN = 1.35;
+export const GRAIN_R_MAX = 1.95;
 
-/** 알 수 표기: 1200 → '1,200' (모든 카피·카드·계측에서 같은 형식) */
+/** 알 수 표기: 1200 → '1,200' */
 export function fmtCount(n: number): string {
   return Math.round(n).toLocaleString('en-US');
 }
@@ -69,7 +74,7 @@ export function detectTier(): DeviceTier {
   };
 }
 
-/** 무대 크기에 맞춰 모래 반지름 배율을 정한다 (모바일에서 살짝 작게: 최소 0.8 → 약 1.05~1.5px). */
+/** 무대 크기에 맞춰 모래 반지름 배율을 정한다 */
 export function grainScaleFor(stageW: number, stageH: number): number {
   const m = Math.min(stageW, stageH * 1.1);
   return Math.max(0.8, Math.min(1, m / 600));

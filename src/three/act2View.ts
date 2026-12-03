@@ -1,0 +1,860 @@
+// 2막 3D 뷰 · 방해의 벽 — "흘러야 할 시간이 막혔다."
+// 3D 붕규산 유리 깔때기 내부에 5개의 입체 프로스트 글라스 알림 슬랩(루비 레드 LED 포함)이 끼어 있고,
+// 위에서 쏟아진 금빛 규사가 실제로 슬랩 위에 막혀 쌓인다.
+// Raycaster / OBB 히트 테스트로 슬랩을 직접 잡아 던지거나 탭·Space로 치우면,
+// 슬랩이 3D 회전 관성으로 날아가고 막혀 있던 모래가 깔때기 목으로 와르르 쏟아지며 유량(FLOW)이 갱신된다.
+
+import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import { FONT_MONO, GRAIN_R_MAX, GRAIN_R_MIN } from '../core/config';
+import { clamp, rand } from '../core/util';
+import { GrainSystem, randomGrain } from '../physics/grains';
+import { RigidBox, type BoxState } from '../physics/rigidBody';
+import { makeSegment, type Segment } from '../physics/segment';
+import { SparkleDust3D } from './atmosphere';
+import { createNoticeSlabTexture, type MaterialLibrary } from './materials';
+import { drawHudBox } from './act1View';
+import type { ActPointerEvent, ActView, DebugContext } from './types';
+
+export interface NoticeDef {
+  label: string;
+  meta: string;
+}
+
+export const NOTICES: NoticeDef[] = [
+  { label: '단톡방 · 안 읽음 14', meta: '1분 전' },
+  { label: '추천 쇼츠 · 0:58', meta: '방금' },
+  { label: '오늘만 특가 마감 임박', meta: '방금' },
+  { label: '새 댓글이 달렸습니다', meta: '방금' },
+  { label: '지금 인기 급상승', meta: '2분 전' },
+];
+
+const PHYS_W = 540;
+const PHYS_H = 520;
+const CX = PHYS_W / 2;
+const CY = PHYS_H / 2;
+const PX_TO_3D = 0.0112;
+
+const TOP_Y = 58;
+const TOP_HALF = 198;
+const NECK_Y = 392;
+const NECK_HALF = 22;
+const SPOUT_END_Y = 446;
+const SOURCE_Y = 24;
+
+const TILTS = [0.036, -0.048, 0.03, -0.04, 0.044];
+const FLOW_WINDOW = 0.5;
+const FLOW_BINS = 60;
+
+interface Notice3D {
+  def: NoticeDef;
+  index: number;
+  box: RigidBox;
+  group: THREE.Group;
+  hitMesh: THREE.Mesh;
+  frontMat: THREE.MeshPhysicalMaterial;
+  sideMat: THREE.MeshPhysicalMaterial;
+  tex: THREE.CanvasTexture;
+  // 3D 던지기 회전·깊이 상태
+  zPos: number;
+  vz: number;
+  rotX: number;
+  rotY: number;
+  vrx: number;
+  vry: number;
+  fade: number;
+  // 모래 하중 누적
+  jx: number;
+  jy: number;
+  jt: number;
+  contacts: number;
+}
+
+export class Act2View implements ActView {
+  readonly id = 2;
+  readonly root = new THREE.Group();
+  readonly boundsW = 6.2;
+  readonly boundsH = 6.0;
+  visible = false;
+  reduced = false;
+
+  readonly sys: GrainSystem;
+  private readonly mats: MaterialLibrary;
+  private readonly rig = new THREE.Group();
+  private readonly instanced: THREE.InstancedMesh;
+  private readonly dust: SparkleDust3D;
+  private readonly rubyLight: THREE.PointLight;
+  private readonly dummy = new THREE.Object3D();
+
+  private readonly cap: number;
+  private readonly prefillCount: number;
+  private readonly carryMax: number;
+  private readonly notices: Notice3D[] = [];
+  private readonly funnelSegs: Segment[] = [];
+  private held: Notice3D | null = null;
+  private activePointerId = -1;
+  private downClient = { x: 0, y: 0 };
+  private grabbedAt = 0;
+
+  private emitAcc = 0;
+  private readonly emitRate = 92;
+  private readonly flowBins = new Uint16Array(FLOW_BINS);
+  private flowBin = 0;
+  private flowSum = 0;
+  private flowRate = 0;
+  flowed = 0;
+
+  private carryTarget = 0;
+  private carryIn = 0;
+  private carryAcc = 0;
+  private initialized = false;
+  private yaw = 0;
+  private pitch = 0;
+  private corners: number[] = [];
+
+  onChange: ((remaining: number, clearedIndex: number) => void) | null = null;
+
+  constructor(mats: MaterialLibrary, mobile: boolean) {
+    this.mats = mats;
+    this.cap = mobile ? 920 : 1420;
+    this.prefillCount = mobile ? 560 : 920;
+    this.carryMax = mobile ? 240 : 400;
+
+    this.sys = new GrainSystem({ capacity: this.cap + this.carryMax + 60, iterations: 3, maxSpeed: 600 });
+    this.sys.constraintHook = this.boxConstraint;
+
+    // 깔때기 정적 선분 충돌체 (좌/우 경사면 + 목 수직관)
+    const leftSlope = makeSegment(CX - TOP_HALF, TOP_Y, CX - NECK_HALF, NECK_Y, { radius: 2, tag: 'funnelL' });
+    const rightSlope = makeSegment(CX + TOP_HALF, TOP_Y, CX + NECK_HALF, NECK_Y, { radius: 2, tag: 'funnelR' });
+    const leftSpout = makeSegment(CX - NECK_HALF, NECK_Y, CX - NECK_HALF, SPOUT_END_Y, { radius: 2, tag: 'spoutL' });
+    const rightSpout = makeSegment(CX + NECK_HALF, NECK_Y, CX + NECK_HALF, SPOUT_END_Y, { radius: 2, tag: 'spoutR' });
+    this.funnelSegs.push(leftSlope, rightSlope, leftSpout, rightSpout);
+    this.sys.segments.push(...this.funnelSegs);
+    this.sys.configureGrid(-40, -20, PHYS_W + 40, PHYS_H + 60, GRAIN_R_MAX);
+
+    this.root.add(this.rig);
+
+    // 1) 3D 붕규산 유리 깔때기 (LatheGeometry)
+    this.buildFunnelMesh();
+
+    // 2) 5개 3D 프로스트 글라스 알림 슬랩 + 루비 레드 LED
+    this.buildNoticeSlabs();
+
+    // 3) 알림 슬랩 주변에 미세한 붉은 반사광을 스며들게 하는 루비 포인트 라이트
+    this.rubyLight = new THREE.PointLight('#FF453A', 1.4, 5.2, 1.8);
+    this.rubyLight.position.set(-0.7, 0.15, 0.9);
+    this.rig.add(this.rubyLight);
+
+    // 4) 3D 석영 금빛 모래 (InstancedMesh)
+    const grainGeo = new THREE.OctahedronGeometry(1, 0);
+    this.instanced = new THREE.InstancedMesh(grainGeo, mats.sand, this.sys.capacity);
+    this.instanced.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.instanced.count = 0;
+    this.instanced.frustumCulled = false;
+    const initCol = new THREE.Color('#E6B873');
+    for (let i = 0; i < this.sys.capacity; i++) this.instanced.setColorAt(i, initCol);
+    if (this.instanced.instanceColor) this.instanced.instanceColor.needsUpdate = true;
+    this.rig.add(this.instanced);
+
+    // 5) 블록 치울 때 흩날리는 3D 금빛 먼지
+    this.dust = new SparkleDust3D(mobile ? 120 : 220);
+    this.rig.add(this.dust.points);
+  }
+
+  private pxTo3D(px: number): number {
+    return (px - CX) * PX_TO_3D;
+  }
+
+  private pyTo3D(py: number): number {
+    return -(py - CY) * PX_TO_3D;
+  }
+
+  private funnelHalfAt(py: number): number {
+    if (py <= TOP_Y) return TOP_HALF;
+    if (py >= NECK_Y) return NECK_HALF;
+    const t = (py - TOP_Y) / (NECK_Y - TOP_Y);
+    return TOP_HALF + (NECK_HALF - TOP_HALF) * t;
+  }
+
+  private buildFunnelMesh(): void {
+    const pts: THREE.Vector2[] = [];
+    const yTop = this.pyTo3D(TOP_Y);
+    const yNeck = this.pyTo3D(NECK_Y);
+    const ySpout = this.pyTo3D(SPOUT_END_Y);
+    const rTop = TOP_HALF * PX_TO_3D + 0.06;
+    const rNeck = NECK_HALF * PX_TO_3D + 0.05;
+
+    // 아래 목 끝 → 깔때기 허리(부드러운 곡률) → 상단 림
+    pts.push(new THREE.Vector2(rNeck, ySpout));
+    pts.push(new THREE.Vector2(rNeck, yNeck - 0.08));
+    // 허리 전환부 부드러운 베지어 느낌 샘플링
+    const steps = 28;
+    for (let k = 0; k <= steps; k++) {
+      const t = k / steps;
+      const y = yNeck + (yTop - yNeck) * t;
+      const r = rNeck + (rTop - rNeck) * Math.pow(t, 0.96);
+      pts.push(new THREE.Vector2(r, y));
+    }
+    // 상단 살짝 벌어진 유리 플레어 림
+    pts.push(new THREE.Vector2(rTop + 0.08, yTop + 0.08));
+
+    const latheGeo = new THREE.LatheGeometry(pts, 64);
+
+    // 외벽 굴절 유리
+    const glassOuter = new THREE.Mesh(latheGeo, this.mats.glass);
+    glassOuter.renderOrder = 3;
+    this.rig.add(glassOuter);
+
+    // 내벽 미세 반사 셸
+    const glassInner = new THREE.Mesh(latheGeo, this.mats.glassInner);
+    glassInner.scale.set(0.985, 1, 0.985);
+    glassInner.renderOrder = 2;
+    this.rig.add(glassInner);
+
+    // 프레넬 림 글로우
+    const rimGlow = new THREE.Mesh(latheGeo, this.mats.fresnelRim);
+    rimGlow.scale.set(1.004, 1, 1.004);
+    rimGlow.renderOrder = 4;
+    this.rig.add(rimGlow);
+
+    // 상단 브러시드 황동 링 테두리
+    const topRing = new THREE.Mesh(new THREE.TorusGeometry(rTop + 0.075, 0.036, 16, 72), this.mats.brass);
+    topRing.rotation.x = Math.PI / 2;
+    topRing.position.y = yTop + 0.08;
+    this.rig.add(topRing);
+
+    // 목 황동 칼라 링
+    const neckRing = new THREE.Mesh(new THREE.TorusGeometry(rNeck + 0.035, 0.028, 14, 48), this.mats.brass);
+    neckRing.rotation.x = Math.PI / 2;
+    neckRing.position.y = yNeck - 0.04;
+    this.rig.add(neckRing);
+
+    // 하단 주둥이 얇은 황동 링
+    const spoutRing = new THREE.Mesh(new THREE.TorusGeometry(rNeck + 0.015, 0.018, 12, 40), this.mats.brassDark);
+    spoutRing.rotation.x = Math.PI / 2;
+    spoutRing.position.y = ySpout;
+    this.rig.add(spoutRing);
+  }
+
+  private buildNoticeSlabs(): void {
+    // 5개의 알림 슬랩을 깔때기 내부 폭에 꼭 맞춰 위 → 아래로 엇갈리게 배치 (유리벽 밖 돌출 0px + 모래 완전 차단)
+    const ys = [110, 154, 198, 242, 286];
+    const xOffs = [-6, 7, -5, 6, -3];
+    const slabH = 34;
+
+    NOTICES.forEach((def, k) => {
+      const y = ys[k];
+      const hw = this.funnelHalfAt(y);
+      const slabW = clamp(hw * 1.82, 126, 258);
+      const x = CX + xOffs[k];
+      const box = new RigidBox(x, y, slabW, slabH, TILTS[k], 0.36);
+
+      const tex = createNoticeSlabTexture(def.label, def.meta);
+      const frontMat = new THREE.MeshPhysicalMaterial({
+        map: tex,
+        roughness: 0.22,
+        metalness: 0.08,
+        clearcoat: 0.85,
+        clearcoatRoughness: 0.12,
+        transparent: true,
+        opacity: 0.95,
+        envMap: this.mats.envMap,
+        envMapIntensity: 1.1,
+      });
+      const sideMat = new THREE.MeshPhysicalMaterial({
+        color: new THREE.Color('#23202E'),
+        roughness: 0.16,
+        metalness: 0.15,
+        clearcoat: 1.0,
+        transparent: true,
+        opacity: 0.82,
+        envMap: this.mats.envMap,
+        envMapIntensity: 1.4,
+      });
+
+      const w3 = slabW * PX_TO_3D;
+      const h3 = slabH * PX_TO_3D;
+      const d3 = 0.26;
+      const group = new THREE.Group();
+
+      // 입체 프로스트 글라스 본체 (RoundedBoxGeometry)
+      const bodyGeo = new RoundedBoxGeometry(w3, h3, d3, 3, 0.045);
+      const bodyMesh = new THREE.Mesh(bodyGeo, sideMat);
+      bodyMesh.userData.noticeIndex = k;
+      group.add(bodyMesh);
+
+      // 앞면 고해상도 한글 라벨 플레이트
+      const faceGeo = new THREE.PlaneGeometry(w3 - 0.04, h3 - 0.04);
+      const faceMesh = new THREE.Mesh(faceGeo, frontMat);
+      faceMesh.position.z = d3 * 0.5 + 0.004;
+      faceMesh.userData.noticeIndex = k;
+      group.add(faceMesh);
+
+      // 3D 발광 루비 레드 알림 LED 구체 (#FF453A)
+      const led = new THREE.Mesh(new THREE.SphereGeometry(0.052, 16, 16), this.mats.rubyLed);
+      led.position.set(-w3 * 0.5 + 0.175, 0, d3 * 0.5 + 0.025);
+      group.add(led);
+
+      // 황동 미세 상단 엣지 바
+      const trim = new THREE.Mesh(new THREE.BoxGeometry(w3 - 0.06, 0.016, d3 + 0.01), this.mats.brass);
+      trim.position.y = h3 * 0.5;
+      group.add(trim);
+
+      group.position.set(this.pxTo3D(box.x), this.pyTo3D(box.y), 0.18 + (4 - k) * 0.025);
+      group.rotation.z = -box.angle;
+      this.rig.add(group);
+
+      this.notices.push({
+        def,
+        index: k,
+        box,
+        group,
+        hitMesh: bodyMesh,
+        frontMat,
+        sideMat,
+        tex,
+        zPos: 0.18 + (4 - k) * 0.025,
+        vz: 0,
+        rotX: 0,
+        rotY: 0,
+        vrx: 0,
+        vry: 0,
+        fade: 1,
+        jx: 0,
+        jy: 0,
+        jt: 0,
+        contacts: 0,
+      });
+    });
+  }
+
+  /** 글꼴 로드 후 슬랩 텍스처를 고해상도로 재렌더링한다 */
+  refreshTextures(): void {
+    for (const nt of this.notices) {
+      const next = createNoticeSlabTexture(nt.def.label, nt.def.meta);
+      nt.frontMat.map = next;
+      nt.frontMat.needsUpdate = true;
+      nt.tex.dispose();
+      nt.tex = next;
+    }
+  }
+
+  prewarm(): void {
+    if (this.initialized) return;
+    this.initialized = true;
+    // 맨 위 알림 슬랩들 위에 금빛 모래가 이미 수북하게 막혀 쌓여 있도록 초기 시뮬레이션
+    const n = this.prefillCount;
+    for (let k = 0; k < n; k++) {
+      const y = TOP_Y + 8 + (k / n) * 44;
+      const hw = Math.max(24, this.funnelHalfAt(y) - 28);
+      const x = CX + rand(-hw * 0.82, hw * 0.82);
+      const g = randomGrain(1, GRAIN_R_MIN, GRAIN_R_MAX);
+      this.sys.add(x, y, g.r, g.c);
+    }
+    for (let s = 0; s < 140; s++) this.sys.step(1 / 120);
+    // 예열 중 떨어진 소량 유량 버퍼를 0으로 초기화 (모든 알림이 막힌 초기 상태 = FLOW 0.0)
+    this.flowBins.fill(0);
+    this.flowSum = 0;
+    this.flowRate = 0;
+    this.flowed = 0;
+  }
+
+  remaining(): number {
+    let n = 0;
+    for (const nt of this.notices) {
+      if (nt.box.state === 'lodged' || nt.box.state === 'held') n++;
+    }
+    return n;
+  }
+
+  noticeState(index: number): BoxState {
+    return this.notices[index]?.box.state ?? 'gone';
+  }
+
+  flowPerSecond(): number {
+    return this.flowRate;
+  }
+
+  setCarry(total: number): void {
+    const t = Math.min(this.carryMax, Math.max(0, Math.floor(total)));
+    if (t > this.carryTarget) this.carryTarget = t;
+  }
+
+  clearAt(index: number): boolean {
+    const nt = this.notices[index];
+    if (!nt || nt.box.state === 'free' || nt.box.state === 'gone') return false;
+    this.launchNotice(nt, index % 2 === 0 ? -1 : 1);
+    return true;
+  }
+
+  clearOne(): boolean {
+    for (const nt of this.notices) {
+      if (nt.box.state === 'lodged' || nt.box.state === 'held') {
+        this.launchNotice(nt, nt.index % 2 === 0 ? -1 : 1);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private launchNotice(nt: Notice3D, dir: -1 | 1): void {
+    if (this.held === nt) {
+      this.held = null;
+      this.activePointerId = -1;
+    }
+    const b = nt.box;
+    if (this.reduced) {
+      b.state = 'gone';
+      nt.fade = 0;
+      nt.group.visible = false;
+    } else {
+      b.state = 'free';
+      b.vx = dir * rand(380, 560);
+      b.vy = rand(-340, -190);
+      b.w = dir * rand(3.5, 6.8);
+      nt.vz = rand(1.4, 2.8);
+      nt.vrx = rand(-4.2, 4.2);
+      nt.vry = dir * rand(3.6, 6.4);
+    }
+    // 치워지는 순간 3D 금빛 먼지 파편 방출
+    this.dust.emit(this.pxTo3D(b.x), this.pyTo3D(b.y), nt.zPos + 0.1, dir * 1.1, 0.7, 0.4, 22);
+    this.sys.wake();
+    this.onChange?.(this.remaining(), nt.index);
+  }
+
+  /** PBD 반복마다 호출되는 알림 슬랩 OBB 충돌 제약 + 하중 전달 */
+  private boxConstraint = (iter: number, dt: number): void => {
+    const sys = this.sys;
+    const n = sys.count;
+    const X = sys.x;
+    const Y = sys.y;
+    const PX = sys.px;
+    const PY = sys.py;
+    const R = sys.r;
+    const IM = sys.im;
+
+    for (const nt of this.notices) {
+      const b = nt.box;
+      if (b.state !== 'lodged' && b.state !== 'held') continue;
+      const hw = b.hw;
+      const hh = b.hh;
+      const ex = b.extentX() + 4;
+      const ey = b.extentY() + 4;
+      const bx = b.x;
+      const by = b.y;
+      const c = b.cos;
+      const s = b.sin;
+
+      for (let i = 0; i < n; i++) {
+        const dx = X[i] - bx;
+        const dy = Y[i] - by;
+        if (Math.abs(dx) > ex || Math.abs(dy) > ey) continue;
+        const r = R[i];
+        const lx = dx * c + dy * s;
+        const ly = -dx * s + dy * c;
+        const cx = clamp(lx, -hw, hw);
+        const cy = clamp(ly, -hh, hh);
+        const rx = lx - cx;
+        const ry = ly - cy;
+        const d2 = rx * rx + ry * ry;
+        if (d2 >= r * r) continue;
+
+        let nlx = 0;
+        let nly = 0;
+        let pen = 0;
+        if (d2 > 1e-8) {
+          const d = Math.sqrt(d2);
+          nlx = rx / d;
+          nly = ry / d;
+          pen = r - d;
+        } else {
+          // 중심이 박스 내부 → 가장 가까운 면으로 밀어냄
+          const pxPen = hw - Math.abs(lx);
+          const pyPen = hh - Math.abs(ly);
+          if (pxPen < pyPen) {
+            nlx = lx >= 0 ? 1 : -1;
+            pen = pxPen + r;
+          } else {
+            nly = ly >= 0 ? 1 : -1;
+            pen = pyPen + r;
+          }
+        }
+
+        const wnx = nlx * c - nly * s;
+        const wny = nlx * s + nly * c;
+        X[i] += wnx * pen;
+        Y[i] += wny * pen;
+
+        // 접선 마찰 (슬랩 윗면에 모래가 자연스럽게 쌓임)
+        const vx = X[i] - PX[i];
+        const vy = Y[i] - PY[i];
+        const vn = vx * wnx + vy * wny;
+        const tx = vx - vn * wnx;
+        const ty = vy - vn * wny;
+        const tl = Math.hypot(tx, ty);
+        if (tl > 1e-6) {
+          const f = tl < 0.58 * pen ? 1 : Math.min((0.46 * pen) / tl, 1);
+          X[i] -= tx * f;
+          Y[i] -= ty * f;
+        }
+        sys.touch[i] = 1;
+
+        // 마지막 반복에서 손에 잡힌 슬랩에 모래 하중 충격 전달
+        if (iter === sys.iterations - 1) {
+          const grainMass = 1 / Math.max(0.01, IM[i]);
+          const imp = grainMass * (pen / Math.max(1e-4, dt)) * 0.14;
+          const jx = -wnx * imp;
+          const jy = -wny * imp;
+          nt.jx += jx;
+          nt.jy += jy;
+          nt.jt += (X[i] - bx) * jy - (Y[i] - by) * jx;
+          nt.contacts++;
+        }
+      }
+    }
+  };
+
+  step(dt: number): void {
+    if (!this.visible) return;
+    if (!this.initialized) this.prewarm();
+    if (this.reduced) return;
+
+    // 1) 상단에서 금빛 모래 지속 공급 (+ 1막 carry-in 공급)
+    if (this.sys.count < this.cap) {
+      this.emitAcc += dt * this.emitRate;
+      while (this.emitAcc >= 1 && this.sys.count < this.cap) {
+        this.emitAcc -= 1;
+        const g = randomGrain(1, GRAIN_R_MIN, GRAIN_R_MAX);
+        this.sys.add(CX + rand(-34, 34), SOURCE_Y + rand(-4, 4), g.r, g.c, rand(-18, 18), rand(45, 90), dt);
+      }
+    }
+    if (this.carryIn < this.carryTarget && this.sys.count < this.sys.capacity - 4) {
+      this.carryAcc += dt * 75;
+      while (this.carryAcc >= 1 && this.carryIn < this.carryTarget && this.sys.count < this.sys.capacity - 4) {
+        this.carryAcc -= 1;
+        this.carryIn++;
+        const g = randomGrain(1, GRAIN_R_MIN, GRAIN_R_MAX);
+        this.sys.add(CX + rand(-24, 24), SOURCE_Y, g.r, g.c, rand(-15, 15), 80, dt);
+      }
+    }
+
+    // 하중 통계 초기화
+    for (const nt of this.notices) {
+      nt.jx = nt.jy = nt.jt = 0;
+      nt.contacts = 0;
+    }
+
+    // 2) 모래 물리 스텝 (내부에서 boxConstraint 실행)
+    this.sys.step(dt);
+
+    // 3) 강체 슬랩 스텝 + 모래 하중 반영 + 화면 밖 정리
+    for (const nt of this.notices) {
+      const b = nt.box;
+      b.loadImpulseX = nt.jx;
+      b.loadImpulseY = nt.jy;
+      b.contactCount = nt.contacts;
+      if (b.state === 'held') {
+        b.applyImpulse(nt.jx * 0.12, nt.jy * 0.12, 0, 0);
+        b.step(dt, 920);
+      } else if (b.state === 'free') {
+        b.step(dt, 980);
+        nt.zPos += nt.vz * dt;
+        nt.rotX += nt.vrx * dt;
+        nt.rotY += nt.vry * dt;
+        nt.fade = Math.max(0, nt.fade - dt * 1.15);
+        if (nt.fade <= 0 || Math.abs(b.x - CX) > PHYS_W * 1.2 || b.y > PHYS_H + 220) {
+          b.state = 'gone';
+          nt.fade = 0;
+        }
+      }
+    }
+
+    // 4) 깔때기 목을 통과한 모래 유량(FLOW) 측정 & 하단 배출 제거
+    let passedStep = 0;
+    for (let i = this.sys.count - 1; i >= 0; i--) {
+      const y = this.sys.y[i];
+      if (y > NECK_Y + 6 && this.sys.aux[i] === 0) {
+        this.sys.aux[i] = 1;
+        passedStep++;
+        this.flowed++;
+      }
+      if (y > PHYS_H + 34 || Math.abs(this.sys.x[i] - CX) > PHYS_W) {
+        this.sys.remove(i);
+      }
+    }
+    this.flowSum -= this.flowBins[this.flowBin];
+    this.flowBins[this.flowBin] = passedStep;
+    this.flowSum += passedStep;
+    this.flowBin = (this.flowBin + 1) % FLOW_BINS;
+    this.flowRate = this.flowSum / FLOW_WINDOW;
+  }
+
+  sync(elapsed: number, frameDt: number, pointerNdcX: number, pointerNdcY: number): void {
+    const targetYaw = this.reduced ? 0 : pointerNdcX * 0.13;
+    const targetPitch = this.reduced ? 0.03 : 0.04 + pointerNdcY * 0.05;
+    const lerp = Math.min(1, frameDt * 5);
+    this.yaw += (targetYaw - this.yaw) * lerp;
+    this.pitch += (targetPitch - this.pitch) * lerp;
+    this.rig.rotation.set(this.pitch, this.yaw, 0);
+
+    // 남은 알림 수에 따라 루비 레드 반사광 세기 및 미세 맥동
+    const rem = this.remaining();
+    const pulse = 0.85 + 0.15 * Math.sin(elapsed * 3.1);
+    this.rubyLight.intensity = (rem / 5) * 1.85 * pulse;
+
+    if (!this.reduced) this.dust.step(frameDt);
+
+    // 3D 알림 슬랩 포즈 동기화
+    for (const nt of this.notices) {
+      const b = nt.box;
+      if (b.state === 'gone') {
+        nt.group.visible = false;
+        continue;
+      }
+      nt.group.visible = true;
+      nt.group.position.set(this.pxTo3D(b.x), this.pyTo3D(b.y), nt.zPos);
+      nt.group.rotation.set(nt.rotX, nt.rotY, -b.angle);
+      nt.frontMat.opacity = 0.95 * nt.fade;
+      nt.sideMat.opacity = 0.82 * nt.fade;
+    }
+
+    // 3D 금빛 모래 인스턴스 동기화 (깔때기 원형 단면 내 3D 볼륨 깊이)
+    const n = this.sys.count;
+    const X = this.sys.x;
+    const Y = this.sys.y;
+    const R = this.sys.r;
+    const C = this.sys.color;
+    const ZS = this.sys.zSeed;
+    const RS = this.sys.rotSeed;
+    const palette = this.mats.sandColors;
+    const dummy = this.dummy;
+
+    for (let i = 0; i < n; i++) {
+      const px = X[i];
+      const py = Y[i];
+      const wx = this.pxTo3D(px);
+      const wy = this.pyTo3D(py);
+      const hw = this.funnelHalfAt(py);
+      const dx = px - CX;
+      const zAvail = Math.sqrt(Math.max(0, (hw - 4) * (hw - 4) - dx * dx)) * PX_TO_3D * 0.56;
+      const wz = ZS[i] * Math.min(zAvail, 0.72);
+
+      const s = R[i] * PX_TO_3D * 1.45;
+      dummy.position.set(wx, wy, wz);
+      const rot = RS[i];
+      dummy.rotation.set(rot, rot * 1.29, rot * 0.63);
+      dummy.scale.set(s * 1.06, s * 0.96, s * 1.04);
+      dummy.updateMatrix();
+      this.instanced.setMatrixAt(i, dummy.matrix);
+
+      const tone = C[i] & 15;
+      this.instanced.setColorAt(i, palette[Math.min(palette.length - 1, tone)]);
+    }
+    this.instanced.count = n;
+    this.instanced.instanceMatrix.needsUpdate = true;
+    if (this.instanced.instanceColor) this.instanced.instanceColor.needsUpdate = true;
+  }
+
+  activity(): number {
+    if (!this.visible || this.reduced) return 0;
+    return clamp(0.1 + this.flowRate / 120 + this.sys.movingCount / 900, 0, 1);
+  }
+
+  onPointerDown(e: ActPointerEvent): boolean {
+    // 1) Three.js Raycaster로 3D 알림 슬랩 히트 검사 (터치 스크롤 충돌 방지를 위해 실제 슬랩 위에서만 true 반환!)
+    const hitTargets = this.notices
+      .filter((nt) => nt.box.state === 'lodged')
+      .map((nt) => nt.hitMesh);
+    let hitNotice: Notice3D | null = null;
+
+    if (hitTargets.length > 0) {
+      const hits = e.raycaster.intersectObjects(hitTargets, false);
+      if (hits.length > 0) {
+        const idx = hits[0].object.userData.noticeIndex as number | undefined;
+        if (idx !== undefined && this.notices[idx]?.box.state === 'lodged') {
+          hitNotice = this.notices[idx];
+        }
+      }
+    }
+
+    // 2) 보조: OBB 물리 평면 히트 검사 (모바일 손가락 여유 패딩 10px)
+    const px = CX + e.localX / PX_TO_3D;
+    const py = CY - e.localY / PX_TO_3D;
+    if (!hitNotice) {
+      const pad = e.pointerType === 'touch' ? 12 : 4;
+      for (const nt of this.notices) {
+        if (nt.box.state === 'lodged' && nt.box.contains(px, py, pad)) {
+          hitNotice = nt;
+          break;
+        }
+      }
+    }
+
+    if (!hitNotice) return false; // 빈 배경 터치 → 네이티브 스크롤 허용!
+
+    if (this.reduced) {
+      this.launchNotice(hitNotice, hitNotice.index % 2 === 0 ? -1 : 1);
+      return true;
+    }
+
+    this.held = hitNotice;
+    this.activePointerId = e.pointerId;
+    this.downClient = { x: e.clientX, y: e.clientY };
+    this.grabbedAt = performance.now();
+    hitNotice.box.startDrag(px, py);
+    hitNotice.zPos = 0.52; // 잡으면 앞으로 살짝 떠올라 입체감 극대화
+    this.sys.wake();
+    return true;
+  }
+
+  onPointerMove(e: ActPointerEvent): void {
+    if (!this.held || e.pointerId !== this.activePointerId) return;
+    const px = CX + e.localX / PX_TO_3D;
+    const py = CY - e.localY / PX_TO_3D;
+    this.held.box.targetX = px;
+    this.held.box.targetY = py;
+    // 살짝 3D 기울임 반응
+    this.held.rotY = clamp((px - this.held.box.x) * 0.004, -0.35, 0.35);
+    this.sys.wake();
+  }
+
+  onPointerUp(e: ActPointerEvent): void {
+    if (!this.held || e.pointerId !== this.activePointerId) return;
+    const nt = this.held;
+    const b = nt.box;
+    this.held = null;
+    this.activePointerId = -1;
+
+    const elapsed = performance.now() - this.grabbedAt;
+    const moveDist = Math.hypot(e.clientX - this.downClient.x, e.clientY - this.downClient.y);
+    const speed = Math.hypot(b.vx, b.vy);
+    const pulledOut = Math.hypot(b.x - b.home.x, b.y - b.home.y) > 48;
+
+    // 짧은 탭/클릭이거나 일정 속도/거리 이상 끌어당겼으면 밖으로 날려 치움
+    if ((elapsed < 280 && moveDist < 18) || speed > 140 || pulledOut) {
+      const dir: -1 | 1 = b.vx !== 0 ? (b.vx >= 0 ? 1 : -1) : nt.index % 2 === 0 ? -1 : 1;
+      if (speed < 240) {
+        b.vx = dir * rand(360, 520);
+        b.vy = Math.min(b.vy, -180);
+        b.w = dir * rand(3.2, 6.2);
+      }
+      b.state = 'free';
+      nt.vz = rand(1.4, 2.6);
+      nt.vrx = rand(-3.8, 3.8);
+      nt.vry = dir * rand(3.4, 6.0);
+      this.dust.emit(this.pxTo3D(b.x), this.pyTo3D(b.y), nt.zPos + 0.1, dir * 1.1, 0.7, 0.4, 20);
+      this.onChange?.(this.remaining(), nt.index);
+    } else {
+      // 살짝만 움직이고 놓으면 제자리 복귀
+      b.reset();
+      nt.zPos = 0.18 + (4 - nt.index) * 0.025;
+      nt.rotX = nt.rotY = 0;
+    }
+    this.sys.wake();
+  }
+
+  onKeyDown(e: KeyboardEvent): void {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      this.clearOne();
+    }
+  }
+
+  drawDebug(dbg: DebugContext): void {
+    const { ctx, project, rect, fps } = dbg;
+    ctx.save();
+    // 깔때기 선분 충돌체
+    ctx.strokeStyle = 'rgba(230, 184, 115, 0.85)';
+    ctx.lineWidth = 1.5;
+    for (const seg of this.funnelSegs) {
+      const a = project(this.pxTo3D(seg.ax), this.pyTo3D(seg.ay), 0);
+      const b = project(this.pxTo3D(seg.bx), this.pyTo3D(seg.by), 0);
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.stroke();
+    }
+    // OBB 강체 윤곽 + 모래 하중 벡터
+    for (const nt of this.notices) {
+      const b = nt.box;
+      if (b.state !== 'lodged' && b.state !== 'held') continue;
+      const c = b.corners(this.corners);
+      ctx.strokeStyle = b.state === 'held' ? '#FF453A' : 'rgba(255, 110, 96, 0.85)';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      for (let k = 0; k < 4; k++) {
+        const p = project(this.pxTo3D(c[k * 2]), this.pyTo3D(c[k * 2 + 1]), nt.zPos);
+        if (k === 0) ctx.moveTo(p.x, p.y);
+        else ctx.lineTo(p.x, p.y);
+      }
+      ctx.closePath();
+      ctx.stroke();
+
+      if (b.contactCount > 0) {
+        const p0 = project(this.pxTo3D(b.x), this.pyTo3D(b.y), nt.zPos);
+        const p1 = project(
+          this.pxTo3D(b.x + clamp(b.loadImpulseX * 0.002, -45, 45)),
+          this.pyTo3D(b.y + clamp(b.loadImpulseY * 0.002, -45, 45)),
+          nt.zPos,
+        );
+        ctx.strokeStyle = '#F7DCA8';
+        ctx.beginPath();
+        ctx.moveTo(p0.x, p0.y);
+        ctx.lineTo(p1.x, p1.y);
+        ctx.stroke();
+      }
+    }
+
+    const lines = [
+      `ACT 02 · FUNNEL + OBB RIGID BODIES`,
+      `FPS: ${fps.toFixed(0)}  GRAINS: ${this.sys.count}  STEP: ${this.sys.lastStepMs.toFixed(2)}ms`,
+      `BLOCKED: ${this.remaining()} / 5  FLOW: ${this.flowRate.toFixed(1)} grains/s`,
+      `PASSED TOTAL: ${this.flowed}`,
+    ];
+    drawHudBox(ctx, rect.left + 12, rect.top + 12, lines);
+    ctx.restore();
+  }
+
+  reset(): void {
+    this.sys.clear();
+    this.held = null;
+    this.activePointerId = -1;
+    this.emitAcc = 0;
+    this.flowBins.fill(0);
+    this.flowBin = 0;
+    this.flowSum = 0;
+    this.flowRate = 0;
+    this.flowed = 0;
+    this.carryTarget = 0;
+    this.carryIn = 0;
+    this.carryAcc = 0;
+    this.dust.clear();
+    this.notices.forEach((nt, k) => {
+      nt.box.reset();
+      nt.zPos = 0.18 + (4 - k) * 0.025;
+      nt.vz = nt.rotX = nt.rotY = nt.vrx = nt.vry = 0;
+      nt.fade = 1;
+      nt.group.visible = true;
+    });
+    this.initialized = false;
+    this.prewarm();
+    this.onChange?.(this.remaining(), -1);
+  }
+
+  dispose(): void {
+    this.instanced.geometry.dispose();
+    this.dust.dispose();
+    for (const nt of this.notices) {
+      nt.tex.dispose();
+      nt.frontMat.dispose();
+      nt.sideMat.dispose();
+    }
+    this.root.traverse((obj) => {
+      if (obj instanceof THREE.Mesh && obj !== this.instanced) {
+        obj.geometry.dispose();
+      }
+    });
+  }
+}
+
+export { FONT_MONO };
