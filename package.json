@@ -1,0 +1,19 @@
+{
+  "name": "one-minute-weight",
+  "private": true,
+  "version": "1.0.0",
+  "description": "1분의 무게 (ONE MINUTE) — 600알의 모래로 1분을 체감하는 단일 페이지 인터랙티브 랜딩",
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "dev": "vite",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview"
+  },
+  "devDependencies": {
+    "@types/node": "^20.19.0",
+    "typescript": "~5.9.3",
+    "vite": "^7.3.8"
+  }
+}

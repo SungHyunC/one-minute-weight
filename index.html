@@ -1,0 +1,281 @@
+<!doctype html>
+<html lang="ko" data-motion="full">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>1분의 무게 — 딱 1분만 보려 했던 시간은, 생각보다 무겁습니다</title>
+    <meta
+      name="description"
+      content="1분 = 60초 = 모래 600알. 직접 만든 2D 모래 물리 엔진으로 흘려보낸 1분의 무게를 쌓고, 알림을 치우고, 저울에 달고, 온전한 60초를 모래시계로 지켜보는 단일 페이지 인터랙티브 랜딩."
+    />
+    <meta name="theme-color" content="#F6F3EC" />
+    <meta name="color-scheme" content="light" />
+    <meta name="referrer" content="no-referrer" />
+    <meta property="og:type" content="website" />
+    <meta property="og:locale" content="ko_KR" />
+    <meta property="og:site_name" content="1분의 무게 (ONE MINUTE)" />
+    <meta property="og:title" content="1분의 무게 (ONE MINUTE)" />
+    <meta
+      property="og:description"
+      content="딱 1분만 보려 했던 시간은, 생각보다 무겁습니다. 600알의 모래로 체감하는 온전한 1분."
+    />
+    <meta property="og:url" content="https://sunghyunc.github.io/one-minute-weight/" />
+    <meta name="twitter:card" content="summary" />
+    <meta name="twitter:title" content="1분의 무게 (ONE MINUTE)" />
+    <meta
+      name="twitter:description"
+      content="딱 1분만 보려 했던 시간은, 생각보다 무겁습니다. 600알의 모래로 체감하는 온전한 1분."
+    />
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23F6F3EC'/%3E%3Cpath d='M17 9h30M17 55h30' stroke='%23191815' stroke-width='4' stroke-linecap='round'/%3E%3Cpath d='M21 11c0 12 9 15 11 21-2 6-11 9-11 21h22c0-12-9-15-11-21 2-6 11-9 11-21z' fill='none' stroke='%23191815' stroke-width='3' stroke-linejoin='round'/%3E%3Cpath d='M24.5 51c2-6.5 5.5-9 7.5-10 2 1 5.5 3.5 7.5 10z' fill='%23C68B4B'/%3E%3Ccircle cx='32' cy='36' r='1.6' fill='%23C68B4B'/%3E%3C/svg%3E"
+    />
+    <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
+    <!-- 글꼴: Pretendard Variable · JetBrains Mono (둘 다 SIL Open Font License 1.1) -->
+    <link
+      rel="stylesheet"
+      href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css"
+    />
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/jetbrains-mono@5.2.8/400.css" />
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/jetbrains-mono@5.2.8/500.css" />
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/jetbrains-mono@5.2.8/600.css" />
+    <script type="module" src="/src/main.ts"></script>
+  </head>
+  <body>
+    <a class="skip-link" href="#act-1">본문 바로가기</a>
+
+    <header class="topbar" id="topbar">
+      <div class="topbar-inner">
+        <a class="brand" href="#act-1">1분의 무게</a>
+        <nav class="act-nav" aria-label="막 이동">
+          <ol>
+            <li><a href="#act-1" data-act="1" aria-current="step"><span class="act-num">01</span><span class="sr-only">막 · 딱 1분만 보려 했다</span></a></li>
+            <li><a href="#act-2" data-act="2"><span class="act-num">02</span><span class="sr-only">막 · 방해의 벽</span></a></li>
+            <li><a href="#act-3" data-act="3"><span class="act-num">03</span><span class="sr-only">막 · 하루의 무게</span></a></li>
+            <li><a href="#act-4" data-act="4"><span class="act-num">04</span><span class="sr-only">막 · 온전한 1분</span></a></li>
+            <li><a href="#act-5" data-act="5"><span class="act-num">05</span><span class="sr-only">막 · 마무리와 출처</span></a></li>
+          </ol>
+        </nav>
+        <div class="utils" role="group" aria-label="보기 설정">
+          <button type="button" class="util" id="toggle-sound" aria-pressed="false">
+            <span class="util-mark" aria-hidden="true"></span><span class="util-label">소리 끔</span>
+          </button>
+          <button type="button" class="util" id="toggle-physics" aria-pressed="false">
+            <span class="util-mark" aria-hidden="true"></span><span class="util-label">물리 보기</span>
+          </button>
+          <button type="button" class="util" id="toggle-motion" aria-pressed="false">
+            <span class="util-mark" aria-hidden="true"></span><span class="util-label">모션 줄이기</span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <main id="main">
+      <!-- 1막 ------------------------------------------------------------ -->
+      <section class="act act-1" id="act-1" aria-labelledby="act1-title">
+        <div class="act-copy">
+          <p class="eyebrow">01 / 60 SECONDS = 600 GRAINS</p>
+          <h1 class="headline" id="act1-title">딱 1분만 보려 했다.</h1>
+          <p class="lead">스크롤 한 번, 짧은 영상 하나. 가볍게 흘려보낸 1분이 지금 당신 앞에서 쌓이고 있습니다.</p>
+        </div>
+        <div
+          class="stage stage-1"
+          id="stage-1"
+          tabindex="0"
+          role="button"
+          aria-label="모래가 쌓이는 선반. Enter 또는 Space로 모래 한 줌을 더합니다."
+        >
+          <canvas aria-hidden="true"></canvas>
+        </div>
+        <div class="act-panel">
+          <p class="meter">
+            <span class="meter-label">쌓인 모래</span>
+            <b class="num" id="a1-count">0</b><span class="meter-unit"> / 600알</span>
+            <span class="meter-sep" aria-hidden="true">·</span>
+            <b class="num" id="a1-sec">0.0</b><span class="meter-unit">초</span>
+          </p>
+          <div class="meter-bar" aria-hidden="true"><span id="a1-bar"></span></div>
+          <p class="hint">모래 한 알은 0.1초. 모래 위를 쓸어 보거나, 눌러서 한 줌 더 떨어뜨려 보세요.</p>
+          <button type="button" class="btn" id="a1-handful">모래 한 줌 더하기</button>
+        </div>
+        <a class="scroll-cue" href="#act-2">아래로 내려 방해를 치워 보세요 <span class="cue-arrow" aria-hidden="true">↓</span></a>
+      </section>
+
+      <!-- 2막 ------------------------------------------------------------ -->
+      <section class="act act-2" id="act-2" aria-labelledby="act2-title">
+        <div class="act-copy">
+          <p class="eyebrow">02 / INTERRUPTIONS</p>
+          <h2 class="headline" id="act2-title">흘러야 할 시간이 막혔다.</h2>
+          <p class="lead">
+            1분은 혼자 오지 않습니다. 알림 하나를 열면 다음 알림이 기다리고, 그동안 시간은 그 자리에 멈춰 쌓입니다.
+            막힌 알림을 끌어서 던지거나, 눌러서 치워 보세요.
+          </p>
+        </div>
+        <div
+          class="stage stage-2"
+          id="stage-2"
+          tabindex="0"
+          role="button"
+          aria-label="알림 블록이 깔때기를 막고 있습니다. Enter 또는 Space로 맨 위 알림을 치웁니다."
+          aria-describedby="a2-status"
+        >
+          <canvas aria-hidden="true"></canvas>
+        </div>
+        <div class="act-panel">
+          <p class="status" id="a2-status">
+            <span class="status-label">막힌 방해</span>
+            <b class="status-num num" id="a2-count">5</b><span class="status-unit">개</span>
+          </p>
+          <p class="status-text" id="a2-text">알림 다섯 개가 시간의 흐름을 막고 있습니다.</p>
+          <ol class="notice-list" id="a2-list" aria-label="막고 있는 알림"></ol>
+          <button type="button" class="btn btn-primary" id="a2-clear">알림 하나 치우기 <kbd>Space</kbd></button>
+        </div>
+      </section>
+
+      <!-- 3막 ------------------------------------------------------------ -->
+      <section class="act act-3" id="act-3" aria-labelledby="act3-title">
+        <div class="act-copy">
+          <p class="eyebrow">03 / THE WEIGHT OF A DAY</p>
+          <h2 class="headline" id="act3-title">1분이 하루에 47번 모이면.</h2>
+          <p class="lead">
+            무심코 연 화면 하나에는 1분이면 충분합니다. 그 1분이 하루에 몇 번이나 모일까요? 오른쪽 접시에는 흘려보낸
+            시간이, 왼쪽 접시에는 그 시간으로 할 수 있었던 일이 올라갑니다.
+          </p>
+        </div>
+        <div class="stage stage-3" id="stage-3" role="img" aria-label="천칭 저울" aria-describedby="a3-summary">
+          <canvas aria-hidden="true"></canvas>
+        </div>
+        <div class="act-panel">
+          <fieldset class="control-group">
+            <legend>오른쪽 접시 · 흘려보낸 시간</legend>
+            <div class="segmented" id="a3-presets"></div>
+          </fieldset>
+          <fieldset class="control-group">
+            <legend>왼쪽 접시 · 대신 할 수 있었던 일</legend>
+            <div class="chips" id="a3-values"></div>
+          </fieldset>
+          <p class="summary" id="a3-summary" aria-live="polite"></p>
+          <p class="weights num" id="a3-weights" aria-hidden="true"></p>
+          <p class="fine">이 저울에서 모래 1알 = 30초. 시간 프리셋은 이해를 돕기 위한 예시 값입니다.</p>
+        </div>
+      </section>
+
+      <!-- 4막 ------------------------------------------------------------ -->
+      <section class="act act-4" id="act-4" aria-labelledby="act4-title">
+        <div class="act-copy">
+          <p class="eyebrow">04 / ONE WHOLE MINUTE</p>
+          <h2 class="headline" id="act4-title">지금, 아무것도 하지 않는 60초.</h2>
+          <p class="lead">
+            모래시계를 뒤집고, 600알이 모두 떨어질 때까지 그저 바라보세요. 포인터를 거세게 흔들면 모래도, 고요함 지수도
+            함께 흔들립니다.
+          </p>
+        </div>
+        <div
+          class="stage stage-4"
+          id="stage-4"
+          tabindex="0"
+          role="button"
+          aria-label="모래시계. Enter 또는 Space로 뒤집어 1분을 시작합니다."
+        >
+          <canvas aria-hidden="true"></canvas>
+        </div>
+        <div class="act-panel">
+          <p class="clock num" id="a4-clock" aria-hidden="true">01:00.0</p>
+          <p class="phrase" id="a4-phrase" aria-live="polite">모래시계를 뒤집으면, 1분이 시작됩니다.</p>
+          <div class="row">
+            <button type="button" class="btn btn-primary" id="a4-flip">모래시계 뒤집기 — 1분 시작</button>
+          </div>
+          <fieldset class="control-group">
+            <legend>배속</legend>
+            <div class="segmented" id="a4-speed">
+              <label class="seg"><input type="radio" name="a4-speed" value="1" checked /><span>1× 실제 60초</span></label>
+              <label class="seg"><input type="radio" name="a4-speed" value="5" /><span>5× 빠른 체험 12초</span></label>
+            </div>
+          </fieldset>
+          <p class="still">
+            <span>고요함 지수</span> <b class="num" id="a4-still">100</b>
+            <span class="still-note">포인터를 거세게 흔들거나 탭을 떠나면 내려갑니다.</span>
+          </p>
+          <a class="card-link" id="a4-card-link" href="#card-panel" hidden>보관 카드 열기 <span aria-hidden="true">↓</span></a>
+        </div>
+
+        <div class="card-panel" id="card-panel" hidden aria-labelledby="card-title">
+          <div class="card-head">
+            <p class="eyebrow">ARCHIVE</p>
+            <h3 class="card-title" id="card-title" tabindex="-1">오늘의 1분 보관 카드</h3>
+          </div>
+          <div class="card-grid">
+            <div class="card-preview">
+              <canvas id="card-canvas" role="img" aria-label="오늘의 온전한 1분 보관 카드 미리보기"></canvas>
+            </div>
+            <div class="card-form">
+              <label class="field-label" for="card-line">오늘 지키고 싶은 한 줄</label>
+              <input id="card-line" class="field" type="text" maxlength="40" autocomplete="off" spellcheck="false" />
+              <div class="suggestions" id="card-suggestions" role="group" aria-label="추천 문구"></div>
+              <dl class="card-stats">
+                <div><dt>완료 시각</dt><dd class="num" id="card-time">—</dd></div>
+                <div><dt>치운 방해</dt><dd class="num" id="card-cleared">—</dd></div>
+                <div><dt>고요함 지수</dt><dd class="num" id="card-still">—</dd></div>
+              </dl>
+              <button type="button" class="btn btn-primary" id="card-save">PNG로 저장하기</button>
+              <p class="fine">카드는 이 브라우저 안에서만 만들어지며, 어디에도 전송되거나 저장되지 않습니다.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 5막 ------------------------------------------------------------ -->
+      <section class="act act-5" id="act-5" aria-labelledby="act5-title">
+        <div class="ending">
+          <p class="eyebrow">05 / END</p>
+          <h2 class="headline" id="act5-title">이 페이지는 여기서 끝납니다.</h2>
+          <p class="lead">이제 화면을 잠시 내려놓아도 좋습니다.</p>
+          <button type="button" class="btn" id="restart">다시 처음부터 보기 <span aria-hidden="true">↑</span></button>
+        </div>
+        <footer class="colophon" aria-label="접근성 · 구현 · 출처 안내">
+          <div class="col">
+            <h3>한 장 규칙</h3>
+            <p>다른 주소로 이동하는 페이지 없이, 단일 HTML 한 장으로 구성했습니다. 막 사이 이동은 페이지 안 스크롤뿐입니다.</p>
+          </div>
+          <div class="col">
+            <h3>구현</h3>
+            <p>
+              TypeScript · Vite · Canvas 2D. 직접 만든 Spatial-Hash 입자 물리(Verlet + PBD, 접선 마찰과 질량 스케일링으로
+              만든 안식각), OBB 강체(소프트 마우스 조인트), 토크 기반 천칭, 목 게이트 모래시계. Web Audio API 절차적 사운드(기본
+              음소거).
+            </p>
+          </div>
+          <div class="col">
+            <h3>접근성</h3>
+            <p>
+              데스크톱·모바일 반응형, 키보드만으로 모든 체험 조작(Tab · Enter · Space), 모션 줄이기(prefers-reduced-motion +
+              수동 토글), 스크린리더 상태 안내.
+            </p>
+          </div>
+          <div class="col">
+            <h3>프라이버시</h3>
+            <p>
+              쿠키·추적 스크립트·서버 전송이 없습니다. 입력한 문구와 PNG 카드는 브라우저 안에서만 처리되며, 「모션 줄이기」
+              선택값만 이 브라우저(localStorage)에 기억합니다.
+            </p>
+          </div>
+          <div class="col">
+            <h3>저작권 및 출처</h3>
+            <p>
+              글꼴: Pretendard Variable (orioncactus/pretendard) · JetBrains Mono (JetBrains/JetBrainsMono, @fontsource 배포본),
+              둘 다 SIL Open Font License 1.1, jsDelivr CDN으로 제공. 외부 이미지·음원·3D 에셋 없음 — 모래·저울·모래시계·소리는
+              모두 코드로 생성했습니다. 런타임 라이브러리 없음. 빌드 도구: Vite (MIT) · TypeScript (Apache-2.0).
+            </p>
+          </div>
+        </footer>
+        <p class="credit">© 2026 1분의 무게 (ONE MINUTE) · Parallax 제1회 해커톤: 랜딩톤 출품작</p>
+      </section>
+    </main>
+
+    <div id="live-region" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+    <noscript>
+      <p class="noscript">이 페이지의 모래 물리 체험은 JavaScript가 필요합니다. 글은 그대로 읽으실 수 있습니다.</p>
+    </noscript>
+  </body>
+</html>
