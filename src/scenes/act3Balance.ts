@@ -1,6 +1,6 @@
 // 3막 · 하루의 무게 — "1분이 하루에 47번 모이면."
 // 토크 기반 천칭: 오른쪽 접시에는 선택한 시간만큼의 '실제 모래 입자'가 쏟아져 쌓이고
-// (모래 1알 = 30초), 왼쪽 접시에는 그 시간으로 할 수 있었던 일(가치 블록)이 떨어져 쌓인다.
+// (고운 모래 1알 = 10초), 왼쪽 접시에는 그 시간으로 할 수 있었던 일(가치 블록)이 떨어져 쌓인다.
 // 저울대는 두 하중의 실시간 토크 차이 + 복원 토크 + 감쇠로 출렁이다 균형을 찾는다.
 // 접시는 움직이는 운동학 선분이라 모래가 접시와 함께 오르내린다.
 
@@ -12,8 +12,8 @@ import { arcArrow, arrow, DEBUG_ACCENT, DEBUG_FAINT, DEBUG_INK, drawSegments, hu
 import { FLAG_COUNTED, FLAG_FADING, GrainSystem, randomGrain } from '../physics/grains';
 import { makeSegment, translateSegment, type Segment } from '../physics/segment';
 
-/** 이 저울에서 모래 1알 = 30초 */
-export const SCALE_SECONDS_PER_GRAIN = 30;
+/** 이 저울에서 모래 1알 = 10초 (1·2·4막과 같은 고운 모래로, 2시간 14분 = 804알) */
+export const SCALE_SECONDS_PER_GRAIN = 10;
 
 export interface Preset {
   minutes: number;
@@ -36,15 +36,17 @@ export interface ValueDef {
   short: string;
   /** 문장 속 목적어 */
   obj: string;
+  /** 4막 보관 카드의 한 줄 다짐 추천 (3막에서 고른 일이 카드로 이어진다) */
+  pledge: string;
   minutes: number;
 }
 
 export const VALUES: ValueDef[] = [
-  { id: 'coffee', chip: '따뜻한 커피 한 잔', short: '커피', obj: '따뜻한 커피 한 잔', minutes: 10 },
-  { id: 'book', chip: '책 15쪽 읽기', short: '책 15쪽', obj: '책 15쪽', minutes: 20 },
-  { id: 'walk', chip: '동네 한 바퀴 산책', short: '산책', obj: '산책 한 바퀴', minutes: 30 },
-  { id: 'call', chip: '오래 미룬 안부 전화', short: '안부 전화', obj: '안부 전화 한 통', minutes: 15 },
-  { id: 'focus', chip: '깊은 몰입 한 번', short: '깊은 몰입', obj: '깊은 몰입 한 번', minutes: 45 },
+  { id: 'coffee', chip: '따뜻한 커피 한 잔', short: '커피', obj: '따뜻한 커피 한 잔', pledge: '따뜻한 커피 한 잔은 화면 없이 마시기', minutes: 10 },
+  { id: 'book', chip: '책 15쪽 읽기', short: '책 15쪽', obj: '책 15쪽', pledge: '오늘은 책 15쪽 읽고 잠들기', minutes: 20 },
+  { id: 'walk', chip: '동네 한 바퀴 산책', short: '산책', obj: '산책 한 바퀴', pledge: '저녁에는 동네 한 바퀴 걷기', minutes: 30 },
+  { id: 'call', chip: '오래 미룬 안부 전화', short: '안부 전화', obj: '안부 전화 한 통', pledge: '미뤄 둔 안부 전화 한 통 걸기', minutes: 15 },
+  { id: 'focus', chip: '깊은 몰입 한 번', short: '깊은 몰입', obj: '깊은 몰입 한 번', pledge: '하루 한 번은 알림 끄고 깊이 몰입하기', minutes: 45 },
 ];
 
 interface ValueBlock {
@@ -66,7 +68,7 @@ const BOWL_SEGS = 14;
 
 export class Act3Balance extends Scene {
   readonly sys: GrainSystem;
-  readonly beam = new BalanceBeam();
+  readonly beam = new BalanceBeam(SCALE_SECONDS_PER_GRAIN);
   private scale = 1;
   private cx = 0;
   private pivotY = 0;
@@ -83,7 +85,8 @@ export class Act3Balance extends Scene {
   private leftY = 0;
   private spoutX = 0;
   private pourAcc = 0;
-  private readonly pourRate = 150;
+  /** 붓는 속도 (grains/s) — 804알(2시간 14분)도 2초 남짓에 */
+  private readonly pourRate = 450;
   presetMinutes = 47;
   private blocks: ValueBlock[] = [];
   private landingActivity = 0;
@@ -94,7 +97,9 @@ export class Act3Balance extends Scene {
   constructor(mobile: boolean) {
     super();
     this.mobile = mobile;
-    this.sys = new GrainSystem({ capacity: 340, iterations: 3 });
+    this.sys = new GrainSystem({ capacity: 1100, iterations: 3, maxSpeed: 600 });
+    // 접시 안 더미가 고운 모래답게 둥근 언덕으로 서도록 (1막과 같은 질량 스케일링)
+    this.sys.massScaling = 0.35;
   }
 
   targetGrains(): number {
@@ -121,22 +126,47 @@ export class Act3Balance extends Scene {
   layout(w: number, h: number, first: boolean): void {
     this.w = w;
     this.h = h;
-    if (first) this.scale = grainScaleFor(w, h);
-    const s = this.scale;
-    const rAvg = ((GRAIN_R_MIN + GRAIN_R_MAX) / 2) * s;
-    // 최대 프리셋(2시간 14분 = 268알)을 담을 수 있는 접시 크기
-    const maxGrains = Math.round((134 * 60) / SCALE_SECONDS_PER_GRAIN);
-    const need = ((maxGrains * Math.PI * rAvg * rAvg) / 0.8) * 1.12;
-    const hwNeed = Math.sqrt(need / 1.44);
+    // 리사이즈 전 접시 기준점 (모래를 새 접시로 옮기기 위해)
+    const prevScale = this.scale;
+    const prevBowlHW = this.bowlHW;
+    const prevRightX = this.rightX;
+    const prevRightY = this.rightY;
+
+    // 매 레이아웃마다 새 무대 기준으로 다시 계산한다 (첫 레이아웃 값을 들고 다니지 않음)
+    const margin = 8; // 접시 바깥 끝 ~ 캔버스 가장자리 최소 여백
+    const minGap = 26; // 접시 안쪽 끝 ~ 가운데 기둥 사이 최소 간격 (저울대 최소 길이 = bowlHW + minGap)
+    const maxGrains = Math.round((134 * 60) / SCALE_SECONDS_PER_GRAIN); // 2시간 14분 = 804알
+    // 폭 제약: halfBeam + bowlHW + margin <= w/2 이면서 halfBeam >= bowlHW + minGap
+    //        → bowlHW <= (w/2 − margin − minGap) / 2
+    const bowlMax = Math.max(24, Math.floor((w / 2 - margin - minGap) / 2));
+    const hwNeedAt = (scale: number): number => {
+      const rAvg = ((GRAIN_R_MIN + GRAIN_R_MAX) / 2) * scale;
+      // 여유 25%: 고운 모래 더미가 접시 가장자리를 넘어 흘러내리지 않도록
+      const need = ((maxGrains * Math.PI * rAvg * rAvg) / 0.8) * 1.25;
+      return Math.sqrt(need / 1.44);
+    };
+    let s = grainScaleFor(w, h);
+    // 좁은 무대에서 804알이 접시에 들어가지 않으면 알갱이를 줄인다 (접시를 키워 폭 제약을 깨지 않음)
+    const hwNeed0 = hwNeedAt(s);
+    if (hwNeed0 > bowlMax) s = Math.max(0.45, s * (bowlMax / hwNeed0));
+    this.scale = s;
+    this.sys.trailWidth = ((GRAIN_R_MIN + GRAIN_R_MAX) / 2) * s * 0.85;
+    const hwNeed = hwNeedAt(s);
     this.cx = Math.round(w / 2);
-    this.bowlHW = Math.round(Math.max(hwNeed, Math.min(96, w * 0.13)));
-    this.half = Math.round(Math.min(w / 2 - 8 - this.bowlHW, 268));
-    if (this.half < this.bowlHW + 26) this.half = this.bowlHW + 26;
+    this.bowlHW = Math.round(Math.min(bowlMax, Math.max(hwNeed, Math.min(96, w * 0.13))));
+    this.half = Math.round(Math.max(this.bowlHW + minGap, Math.min(w / 2 - margin - this.bowlHW, 268)));
+    // 최종 제약은 절대 덮어쓰지 않는다: 넘치면 저울대 → 접시 순으로 줄인다
+    if (this.half + this.bowlHW + margin > w / 2) {
+      this.half = Math.floor(w / 2 - margin - this.bowlHW);
+      if (this.half < this.bowlHW + minGap) {
+        this.bowlHW = Math.max(12, Math.floor((w / 2 - margin - minGap) / 2));
+        this.half = Math.floor(w / 2 - margin - this.bowlHW);
+      }
+    }
     this.bowlDepth = Math.round(this.bowlHW * 0.62);
     this.pivotY = Math.round(Math.max(70, h * 0.27));
     this.stringLen = Math.round(Math.min(150, h * 0.22));
     this.baseY = Math.round(h - Math.max(30, h * 0.06));
-    this.spoutX = this.cx + this.half;
 
     // 접시 곡선(반타원)을 선분으로 근사 — 왼쪽 가장자리 → 바닥 → 오른쪽 가장자리
     this.bowlLocal = [];
@@ -153,14 +183,30 @@ export class Act3Balance extends Scene {
       makeSegment(l.ax, l.ay, l.bx, l.by, { radius: 1.5, oneSided: true, depth: 10, tag: 'bowl' }),
     );
     this.sys.segments.push(...this.bowlSegs);
+    // 해시 셀 = 새 최대 지름 + 1
     this.sys.configureGrid(-30, -40, w + 30, h + 40, GRAIN_R_MAX * s);
     this.updateHangPoints(true);
-    if (!first) {
-      // 리사이즈: 접시 안 모래를 새 위치로 다시 채운다
-      this.sys.clear();
+    this.spoutX = this.rightX;
+    if (!first && this.sys.count > 0 && prevBowlHW > 0) {
+      // 리사이즈: 접시 안 모래를 '접시 기준 상대 위치' 그대로 새 접시로 옮기고 반지름도 비례 조정
+      const kPos = this.bowlHW / prevBowlHW;
+      this.sys.scaleRadii(s / prevScale);
+      for (let i = 0; i < this.sys.count; i++) {
+        const nx = this.rightX + (this.sys.x[i] - prevRightX) * kPos;
+        const ny = this.rightY + (this.sys.y[i] - prevRightY) * kPos;
+        this.sys.x[i] = nx;
+        this.sys.y[i] = ny;
+      }
+      this.sys.relax(24, 1 / 120);
+      this.sys.wake();
     }
     for (const b of this.blocks) this.sizeBlock(b);
     this.restackBlocks(true);
+  }
+
+  /** 현재 레이아웃의 접시 바깥 끝 x (수평일 때) — 검증·디버그용 */
+  panExtents(): { left: number; right: number } {
+    return { left: this.cx - this.half - this.bowlHW, right: this.cx + this.half + this.bowlHW };
   }
 
   private sizeBlock(b: ValueBlock): void {
@@ -393,6 +439,8 @@ export class Act3Balance extends Scene {
     this.beam.massRight = this.panMass();
     this.beam.step(dt);
     this.updateHangPoints();
+    // 주둥이는 매달린 접시의 중심 위를 따라간다 (저울대가 기울면 접시가 안쪽으로 들어오므로 — 한쪽으로 쏟아져 넘치지 않게)
+    this.spoutX = this.rightX;
 
     // 5) 모래 (움직이는 접시 선분과 충돌)
     sys.step(dt);
@@ -556,10 +604,10 @@ export class Act3Balance extends Scene {
     ctx.fillStyle = COLORS.muted;
     ctx.textAlign = 'right';
     ctx.textBaseline = 'middle';
-    ctx.fillText('30 s / grain', this.spoutX - open - 18, 7);
+    ctx.fillText(`${SCALE_SECONDS_PER_GRAIN} s / grain`, this.spoutX - open - 18, 7);
 
-    // 모래
-    this.sys.draw(ctx, COLORS.sand);
+    // 고운 모래 (쏟아지는 줄기에는 속도 방향 미세 꼬리)
+    this.sys.draw(ctx, { trails: !this.reduced });
 
     // 왼쪽 가치 블록
     for (const b of this.blocks) this.drawBlock(ctx, b);
@@ -642,7 +690,7 @@ export class Act3Balance extends Scene {
     this.sys.drawGrid(ctx);
     drawSegments(ctx, this.sys.segments);
     // 하중 화살표 (무게 ∝ 길이)
-    const k = 0.42;
+    const k = 0.42 * (SCALE_SECONDS_PER_GRAIN / 30);
     arrow(ctx, lx, ly, lx, ly + 10 + beam.massLeft * k, DEBUG_INK, 6, 1.4);
     arrow(ctx, rx, ry, rx, ry + 10 + beam.massRight * k, DEBUG_INK, 6, 1.4);
     label(ctx, `m_L ${beam.massLeft.toFixed(0)}`, lx + 8, ly + 18 + beam.massLeft * k * 0.5);
@@ -668,7 +716,7 @@ export class Act3Balance extends Scene {
       `τ_restore ${beam.tauRestore.toFixed(3)}`,
       `τ_damp    ${beam.tauDamp.toFixed(3)}`,
       `θ_eq ${(beam.equilibrium() * 57.2958).toFixed(2)}°  (tanθ = k·Δm)`,
-      `grains ${this.sys.count} · in pan ${this.grainsInPan()} · 1 grain = 30 s`,
+      `grains ${this.sys.count} · in pan ${this.grainsInPan()} · 1 grain = ${SCALE_SECONDS_PER_GRAIN} s`,
       `step ${this.sys.lastStepMs.toFixed(2)} ms · ${perf.fps.toFixed(0)} fps`,
     ]);
   }

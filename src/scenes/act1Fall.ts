@@ -1,11 +1,21 @@
 // 1막 · 낙하와 쌓임 — "딱 1분만 보려 했다."
-// 상단의 좁은 틈에서 초당 10알(0.1초당 1알)씩 모래가 떨어져 하단 선반 위에 실제 안식각의 더미를 쌓는다.
-// 포인터로 더미를 쓸면 파도처럼 갈라지고, 탭/클릭하면 그 자리에 모래 한 줌이 떨어진다.
+// 상단의 좁은 틈에서 초당 20알(0.05초당 1알)씩 고운 모래가 가는 줄기로 떨어져 하단 선반 위에 실제 안식각의 더미를 쌓는다.
+// 포인터로 더미를 쓸면 파도처럼 갈라지며 미세 먼지가 흩날렸다 가라앉고, 탭/클릭하면 그 자리에 모래 한 줌이 떨어진다.
 
-import { COLORS, FONT_MONO, GRAIN_R_MAX, GRAIN_R_MIN, GRAINS_PER_MINUTE, grainScaleFor, SECONDS_PER_GRAIN } from '../core/config';
+import {
+  COLORS,
+  fmtCount,
+  FONT_MONO,
+  GRAIN_R_MAX,
+  GRAIN_R_MIN,
+  GRAINS_PER_MINUTE,
+  grainScaleFor,
+  SECONDS_PER_GRAIN,
+} from '../core/config';
 import { Scene, perf, type PointerInfo } from '../core/scene';
 import { clamp, rand, TAU } from '../core/util';
 import { DEBUG_FAINT, DEBUG_INK, drawSegments, hud } from '../physics/debugDraw';
+import { DustLayer } from '../physics/dust';
 import { GrainSystem, randomGrain } from '../physics/grains';
 import { makeSegment, type Segment } from '../physics/segment';
 
@@ -34,14 +44,24 @@ export class Act1Fall extends Scene {
   private lastDt = 1 / 120;
   /** 소리용: 최근 착지 활동 */
   private landing = 0;
+  /** 사용자가 손으로 더한 모래 누계 (한 줌·탭·키보드) — 공유 상태로 2막 투입구에 이어진다 */
+  added = 0;
+  /** 쓸 때 흩날리는 미세 먼지 */
+  private readonly dust = new DustLayer(360);
 
   constructor(mobile: boolean) {
     super();
     this.mobile = mobile;
-    this.cap = mobile ? 700 : 900;
-    this.sys = new GrainSystem({ capacity: this.cap, iterations: 3 });
-    // 아래 알갱이를 더 무겁게 풀어 더미가 퍼지지 않고 안식각(약 26~29°)으로 선다
-    this.sys.massScaling = 0.2;
+    // 1분(1,200알) + 손으로 더하는 한 줌(36알 = 1.8초)들
+    this.cap = mobile ? 1500 : 1700;
+    // 고운 알갱이: 한 스텝 이동이 지름의 약 1.5배를 넘지 않도록 속도 상한(터널링·더미 파고듦 방지)
+    this.sys = new GrainSystem({ capacity: this.cap, iterations: 3, maxSpeed: 600 });
+    // 아래 알갱이를 더 무겁게 풀어 더미가 퍼지지 않고 안식각(약 29~31°)으로 선다
+    // (고운 알갱이는 이웃 간 깊이 차가 작아 계수를 키운다)
+    this.sys.massScaling = 0.35;
+    // 먼지는 받침 위나 모래 더미 위에 내려앉는다
+    this.dust.settle = (x, y) =>
+      (y >= this.trayY - 0.5 && x > this.trayX0 && x < this.trayX1) || !this.sys.isFree(x, y, 0.4);
   }
 
   /** 현재 쌓인(무대 안의) 모래 수 */
@@ -54,22 +74,24 @@ export class Act1Fall extends Scene {
   }
 
   layout(w: number, h: number, first: boolean): void {
-    const prevW = this.w;
-    const prevH = this.h;
+    const prevTrayHalf = (this.trayX1 - this.trayX0) / 2;
+    const prevSlitX = this.slitX;
+    const prevTrayY = this.trayY;
+    const prevScale = this.scale;
     this.w = w;
     this.h = h;
     const trayHalf = Math.min(w * (w < 520 ? 0.46 : 0.42), 360);
-    if (first) {
-      // 600알이 안식각(약 26°) 더미로 받침 안에 모두 올라가도록 알갱이 크기 상한을 정한다
-      // (좁은 모바일 무대에서 받침 밖으로 흘러넘쳐 600알에 영영 닿지 못하는 일을 막는다)
-      const rAvg0 = (GRAIN_R_MIN + GRAIN_R_MAX) / 2;
-      const fitHalf = trayHalf - 12;
-      const sFit = Math.sqrt(
-        (fitHalf * fitHalf * Math.tan((26 * Math.PI) / 180)) / (GRAINS_PER_MINUTE * 3.6 * rAvg0 * rAvg0),
-      );
-      this.scale = Math.max(0.6, Math.min(grainScaleFor(w, h), sFit));
-    }
+    // 1,200알이 안식각(약 26°) 더미로 받침 안에 모두 올라가도록 알갱이 크기 상한을 정한다
+    // (좁은 모바일 무대에서 받침 밖으로 흘러넘쳐 1,200알에 영영 닿지 못하는 일을 막는다).
+    // 리사이즈 때도 새 무대 기준으로 다시 정한다.
+    const rAvg0 = (GRAIN_R_MIN + GRAIN_R_MAX) / 2;
+    const fitHalf = trayHalf - 12;
+    const sFit = Math.sqrt(
+      (fitHalf * fitHalf * Math.tan((26 * Math.PI) / 180)) / (GRAINS_PER_MINUTE * 3.6 * rAvg0 * rAvg0),
+    );
+    this.scale = Math.max(0.6, Math.min(grainScaleFor(w, h), sFit));
     const s = this.scale;
+    this.sys.trailWidth = rAvg0 * s * 0.85;
     this.slitX = Math.round(w / 2);
     this.slitY = 16;
     this.trayX0 = this.slitX - trayHalf;
@@ -87,20 +109,18 @@ export class Act1Fall extends Scene {
     this.lipL = makeSegment(this.trayX0, this.trayY, this.trayX0, this.trayY - this.lipH, { radius: 1.5, tag: 'lip' });
     this.lipR = makeSegment(this.trayX1, this.trayY, this.trayX1, this.trayY - this.lipH, { radius: 1.5, tag: 'lip' });
     this.sys.segments.push(this.floor, this.lipL, this.lipR);
+    // 해시 셀 = 새 최대 지름 + 1
     this.sys.configureGrid(-20, -40, w + 20, h + 40, GRAIN_R_MAX * s);
 
-    // 리사이즈: 기존 모래를 새 선반 기준으로 옮긴다
-    if (!first && prevW > 0 && this.sys.count > 0) {
-      const sx = w / prevW;
-      const dy = this.trayY - (prevH - Math.max(46, prevH * 0.1));
-      const cx0 = prevW / 2;
+    // 리사이즈: 더미를 받침 기준 상대 위치 그대로 새 받침으로 옮기고(받침 폭 비율), 반지름도 비례 조정
+    if (!first && prevTrayHalf > 0 && this.sys.count > 0) {
+      const k = trayHalf / prevTrayHalf;
+      this.sys.scaleRadii(s / prevScale);
       for (let i = 0; i < this.sys.count; i++) {
-        const nx = this.slitX + (this.sys.x[i] - cx0) * Math.min(1, sx);
-        this.sys.px[i] += nx - this.sys.x[i];
-        this.sys.x[i] = nx;
-        this.sys.y[i] += dy;
-        this.sys.py[i] += dy;
+        this.sys.x[i] = this.slitX + (this.sys.x[i] - prevSlitX) * k;
+        this.sys.y[i] = this.trayY + (this.sys.y[i] - prevTrayY) * k;
       }
+      this.sys.relax(24, 1 / 120);
       this.sys.wake();
     }
   }
@@ -111,13 +131,16 @@ export class Act1Fall extends Scene {
 
   setReduced(on: boolean): void {
     super.setReduced(on);
+    if (on) this.dust.clear();
     if (on && this.started && this.sys.count < GRAINS_PER_MINUTE) this.fillInstantly(GRAINS_PER_MINUTE);
   }
 
   reset(): void {
     this.sys.clear();
+    this.dust.clear();
     this.handfuls.length = 0;
     this.emitAcc = 0;
+    this.added = 0;
     if (this.reduced && this.started) this.fillInstantly(GRAINS_PER_MINUTE);
     this.touch(true);
   }
@@ -161,7 +184,7 @@ export class Act1Fall extends Scene {
   step(dt: number): void {
     this.lastDt = dt;
     const s = this.scale;
-    // 1) 상단 틈에서 0.1초당 1알
+    // 1) 상단 틈에서 0.05초당 1알 (가는 줄기)
     if (!this.reduced && this.sys.count < GRAINS_PER_MINUTE) {
       this.emitAcc += dt;
       while (this.emitAcc >= SECONDS_PER_GRAIN) {
@@ -178,20 +201,21 @@ export class Act1Fall extends Scene {
     for (let k = this.handfuls.length - 1; k >= 0; k--) {
       const hf = this.handfuls[k];
       let spawned = 0;
-      for (let tries = 0; tries < 14 && spawned < 4 && hf.left > 0; tries++) {
+      for (let tries = 0; tries < 22 && spawned < 7 && hf.left > 0; tries++) {
         if (this.sys.count >= this.cap) {
           hf.left = 0;
           break;
         }
         const g = randomGrain(s, GRAIN_R_MIN, GRAIN_R_MAX);
         const a = Math.random() * TAU;
-        const rr = Math.sqrt(Math.random()) * 12 * s;
+        const rr = Math.sqrt(Math.random()) * 14 * s;
         const x = hf.x + Math.cos(a) * rr;
         const y = hf.y + Math.sin(a) * rr * 0.6;
-        if (!this.sys.isFree(x, y, g.r + 0.4, this.sys.count - 24)) continue;
+        if (!this.sys.isFree(x, y, g.r + 0.3, this.sys.count - 32)) continue;
         this.sys.add(x, y, g.r, g.c, rand(-30, 30), rand(20, 80), dt);
         hf.left--;
         spawned++;
+        this.added++;
       }
       if (spawned === 0 && hf.left > 0) hf.y -= 3; // 자리가 없으면 조금 위에서
       if (hf.left <= 0 || hf.y < -20) this.handfuls.splice(k, 1);
@@ -202,6 +226,7 @@ export class Act1Fall extends Scene {
 
     this.sys.step(dt);
     this.cleanup();
+    this.dust.step(dt);
     this.landing = this.landing * 0.92 + this.sys.movingCount * 0.08;
   }
 
@@ -226,6 +251,9 @@ export class Act1Fall extends Scene {
     const ux = p.vx / speed;
     const uy = p.vy / speed;
     const sys = this.sys;
+    // 빠르게 쓸수록 더 많은 미세 먼지 (스텝당 최대 1~3톨)
+    const dustMax = this.reduced ? 0 : sp > 900 ? 3 : sp > 420 ? 2 : 1;
+    let dusted = 0;
     sys.forEachNear(p.x, p.y, R, (i) => {
       const dx = sys.x[i] - p.x;
       const dy = sys.y[i] - p.y;
@@ -236,6 +264,12 @@ export class Act1Fall extends Scene {
       const k = sp * 0.5 * fall;
       // 반경 방향 + 진행 방향 + 살짝 들어 올림 → 파도처럼 갈라짐
       sys.addVelocity(i, (rx * 0.55 + ux * 0.45) * k, (ry * 0.55 + uy * 0.45) * k - k * 0.25, dt);
+      // 더미 표면에서 아주 작은 먼지가 일어난다
+      if (dusted < dustMax && sys.touch[i] && Math.random() < 0.05) {
+        const kd = Math.min(260, k * 0.55);
+        if (this.dust.spawn(sys.x[i], sys.y[i] - sys.r[i] - 0.6, ux * kd + rand(-30, 30), -rand(40, 120) + uy * kd * 0.4))
+          dusted++;
+      }
     });
     sys.wake();
   }
@@ -245,6 +279,7 @@ export class Act1Fall extends Scene {
       this.sys.isAsleep() &&
       (this.reduced || this.sys.count >= GRAINS_PER_MINUTE) &&
       this.handfuls.length === 0 &&
+      !this.dust.active() &&
       (this.pointer.t < 0 || performance.now() - this.pointer.t > 120)
     );
   }
@@ -254,11 +289,12 @@ export class Act1Fall extends Scene {
     if (this.sys.count >= this.cap - 4) return;
     const hx = x ?? clamp(this.slitX + rand(-0.6, 0.6) * (this.trayX1 - this.trayX0) * 0.5, 20, this.w - 20);
     const hy = y ?? this.h * 0.32;
-    this.handfuls.push({ x: hx, y: Math.min(hy, this.trayY - 24), left: 18 });
+    // 한 줌 = 36알 = 1.8초 (고운 모래 기준)
+    this.handfuls.push({ x: hx, y: Math.min(hy, this.trayY - 24), left: 36 });
     this.sys.wake();
     if (this.reduced) {
       // 모션 줄이기: 쏟아지는 과정을 건너뛰고 정착된 결과만 보여 준다
-      for (let k = 0; k < 200; k++) this.step(1 / 120);
+      for (let k = 0; k < 240; k++) this.step(1 / 120);
       this.touch(true);
     }
   }
@@ -320,10 +356,11 @@ export class Act1Fall extends Scene {
     ctx.fillStyle = COLORS.muted;
     ctx.textBaseline = 'middle';
     ctx.textAlign = 'left';
-    ctx.fillText('0.1 s / grain', this.slitX + gap + 10, this.slitY + 12);
+    ctx.fillText(`${SECONDS_PER_GRAIN} s / grain`, this.slitX + gap + 10, this.slitY + 12);
 
-    // 모래
-    this.sys.draw(ctx, COLORS.sand);
+    // 고운 모래 (떨어지는 줄기에는 속도 방향 미세 꼬리) + 미세 먼지
+    this.sys.draw(ctx, { trails: !this.reduced });
+    this.dust.draw(ctx);
 
     // 선반 (트레이)
     ctx.strokeStyle = COLORS.ink;
@@ -335,7 +372,7 @@ export class Act1Fall extends Scene {
     ctx.lineTo(this.trayX1, this.trayY - this.lipH);
     ctx.stroke();
 
-    // 눈금: 선반 아래 0.1초 단위 미세 눈금
+    // 눈금: 선반 아래 1초 단위 미세 눈금 (10초마다 긴 눈금) — 60칸 = 60초 = 1,200알
     ctx.strokeStyle = COLORS.line;
     ctx.lineWidth = 1;
     ctx.beginPath();
@@ -350,7 +387,7 @@ export class Act1Fall extends Scene {
     ctx.stroke();
     ctx.fillStyle = COLORS.muted;
     ctx.textAlign = 'center';
-    ctx.fillText('600 grains = 60 s', this.slitX, tickY + 20);
+    ctx.fillText(`${fmtCount(GRAINS_PER_MINUTE)} grains = 60 s`, this.slitX, tickY + 20);
 
     // 마우스 쓸기 반경 표시
     if (this.pointer.hover && this.pointer.t > 0 && !this.reduced) {
@@ -379,7 +416,7 @@ export class Act1Fall extends Scene {
     ctx.restore();
     hud(ctx, [
       `ACT 01 · GRANULAR PBD`,
-      `grains   ${this.sys.count} / ${this.cap}`,
+      `grains   ${this.sys.count} / ${this.cap} · dust ${this.dust.count}`,
       `contacts ${this.sys.contacts}`,
       `hash     ${this.sys.cols}×${this.sys.rows} @ ${this.sys.cellSize.toFixed(1)}px`,
       `solver   ${this.sys.iterations} iter · 120 Hz`,

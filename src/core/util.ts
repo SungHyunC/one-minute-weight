@@ -30,6 +30,21 @@ export function withJosa(word: string, withFinal: string, withoutFinal: string):
   return word + (hasBatchim(word) ? withFinal : withoutFinal);
 }
 
+/** 조사 '(으)로': 받침이 없거나 ㄹ 받침이면 '로', 그 밖의 받침이면 '으로' */
+export function withRo(word: string): string {
+  const s = word.trim();
+  if (!s) return word;
+  const ch = s[s.length - 1];
+  const code = ch.charCodeAt(0);
+  if (code >= 0xac00 && code <= 0xd7a3) {
+    const jong = (code - 0xac00) % 28;
+    return word + (jong === 0 || jong === 8 ? '로' : '으로');
+  }
+  // 숫자: 0(영) 3(삼) 6(육) → 으로, 나머지(일·이·사·오·칠·팔·구) → 로
+  if (/[0-9]/.test(ch)) return word + ('036'.includes(ch) ? '으로' : '로');
+  return word + '로';
+}
+
 /** 한국어 나열: ['A','B','C'] → 'A, B와 C' (마지막 연결은 와/과) */
 export function joinKorean(items: string[]): string {
   if (items.length === 0) return '';

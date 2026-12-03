@@ -104,16 +104,31 @@ export function arcArrow(
   ctx.restore();
 }
 
-/** 좌상단 HUD 텍스트 블록 */
-export function hud(ctx: CanvasRenderingContext2D, lines: string[], x = 10, y = 10): void {
+/** HUD 줄 간격 */
+function hudLineHeight(fontPx: number): number {
+  return Math.round(fontPx * 1.4);
+}
+
+/** HUD 상자(여백 포함)의 바깥 크기 — 배치 계산용 */
+export function hudSize(ctx: CanvasRenderingContext2D, lines: string[], fontPx = 10): { w: number; h: number } {
   ctx.save();
-  ctx.font = `500 10px ${FONT_MONO}`;
+  ctx.font = `500 ${fontPx}px ${FONT_MONO}`;
+  let w = 0;
+  for (const l of lines) w = Math.max(w, ctx.measureText(l).width);
+  ctx.restore();
+  return { w: Math.ceil(w) + 12, h: lines.length * hudLineHeight(fontPx) + 8 };
+}
+
+/** HUD 텍스트 블록. (x, y) 는 첫 줄 글자의 왼쪽 위 — 상자는 사방 5~6px 바깥까지 */
+export function hud(ctx: CanvasRenderingContext2D, lines: string[], x = 10, y = 10, fontPx = 10): void {
+  ctx.save();
+  ctx.font = `500 ${fontPx}px ${FONT_MONO}`;
   ctx.textBaseline = 'top';
   // 장면 그리기에서 남은 정렬 상태(center 등)를 물려받지 않도록 명시한다
   ctx.textAlign = 'left';
   let w = 0;
   for (const l of lines) w = Math.max(w, ctx.measureText(l).width);
-  const lh = 14;
+  const lh = hudLineHeight(fontPx);
   ctx.fillStyle = 'rgba(246, 243, 236, 0.86)';
   ctx.fillRect(x - 6, y - 5, w + 12, lines.length * lh + 8);
   ctx.strokeStyle = DEBUG_FAINT;

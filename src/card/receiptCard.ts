@@ -1,8 +1,14 @@
 // 「오늘의 온전한 1분」 보관 카드 — 100% 브라우저 로컬 Canvas 생성, 서버 전송 없음
 // 1080×1350(4:5) 논리 크기. 미리보기는 1×, PNG 저장은 2×(2160×2700) 고해상도.
 
-import { COLORS, FONT_MONO, FONT_SANS } from '../core/config';
-import { formatDateTime, pad2, TAU } from '../core/util';
+import { COLORS, fmtCount, FONT_MONO, FONT_SANS, GRAINS_PER_MINUTE, SAND_TONES, SECONDS_PER_GRAIN } from '../core/config';
+import { formatDateTime, formatMinutes, pad2, TAU } from '../core/util';
+import { pickTone } from '../physics/sandSprites';
+
+/** '1,200알' — 카드의 모든 알 수 표기 */
+const MINUTE_GRAINS = `${fmtCount(GRAINS_PER_MINUTE)}알`;
+/** 1초에 흐르는 알 수 (바코드 한 열) */
+const GRAINS_PER_SECOND = Math.round(GRAINS_PER_MINUTE / 60);
 
 export interface CardData {
   line: string;
@@ -10,7 +16,54 @@ export interface CardData {
   cleared: number;
   total: number;
   stillness: number;
-  speed: 1 | 5;
+  /** 1분 동안 실제로 쓴 배속 순서 (예: [1], [5], [1, 5]) */
+  speedPath: (1 | 5)[];
+  /** 실제로 흐른 시간(초) */
+  elapsed: number;
+  /** 1막: 쌓인 모래 */
+  act1Grains: number;
+  /** 3막: 흘려보낸 하루 시간(분)과 왼쪽 접시에 올린 일(짧은 이름 · 분) */
+  act3Minutes: number;
+  act3Picks: { short: string; minutes: number }[];
+}
+
+export type SpeedMode = 'x1' | 'x5' | 'mixed';
+
+export function speedMode(path: readonly (1 | 5)[]): SpeedMode {
+  if (path.length > 1) return 'mixed';
+  return path[0] === 5 ? 'x5' : 'x1';
+}
+
+/** 카드 머리말: 실제 배속·체험 시간 그대로 */
+export function cardSubtitle(data: Pick<CardData, 'speedPath' | 'elapsed'>): string {
+  const mode = speedMode(data.speedPath);
+  if (mode === 'x1') return '60초 동안, 아무것도 하지 않았습니다.';
+  if (mode === 'x5') return `${MINUTE_GRAINS}의 1분을 12초 동안 온전히 지켜보았습니다.`;
+  return `${MINUTE_GRAINS}의 1분을 ${data.elapsed.toFixed(1)}초 동안 지켜보았습니다.`;
+}
+
+/** 모드 행: 1× · 실제 60초 / 5× · 빠른 체험 12초 / 혼합 1×→5× · 실제 28.4초 */
+export function cardModeText(data: Pick<CardData, 'speedPath' | 'elapsed'>): string {
+  const mode = speedMode(data.speedPath);
+  if (mode === 'x1') return '1× · 실제 60초';
+  if (mode === 'x5') return '5× · 빠른 체험 12초';
+  return `혼합 ${data.speedPath.map((v) => `${v}×`).join('→')} · 실제 ${data.elapsed.toFixed(1)}초`;
+}
+
+/** 1막 행: 1,236알 · 61.8초 */
+export function cardSandText(grains: number): string {
+  return `${fmtCount(grains)}알 · ${(grains * SECONDS_PER_GRAIN).toFixed(1)}초`;
+}
+
+/** 3막 행: 본문(47분 → 책 15쪽 외 1)과 덧말(3분 모자람 / 2분 남음 / 꼭 맞음) */
+export function cardDayText(data: Pick<CardData, 'act3Minutes' | 'act3Picks'>): { main: string; note: string } {
+  const M = data.act3Minutes;
+  const picks = data.act3Picks;
+  if (picks.length === 0) return { main: `하루 ${formatMinutes(M)}`, note: '고른 일 없음' };
+  const S = picks.reduce((a, p) => a + p.minutes, 0);
+  const main = `${formatMinutes(M)} → ${picks[0].short}${picks.length > 1 ? ` 외 ${picks.length - 1}` : ''}`;
+  const note = S === M ? '꼭 맞음' : S < M ? `${formatMinutes(M - S)} 남음` : `${formatMinutes(S - M)} 모자람`;
+  return { main, note };
 }
 
 export const CARD_W = 1080;
@@ -80,7 +133,10 @@ async function ensureFonts(text: string): Promise<void> {
     await Promise.all([
       document.fonts.load(`700 76px ${FONT_SANS}`, text + '오늘의 온전한 1분'),
       document.fonts.load(`600 54px ${FONT_SANS}`, text),
-      document.fonts.load(`400 30px ${FONT_SANS}`, '60초 동안 아무것도 하지 않았습니다 완료 시각 치운 방해 고요함 지수'),
+      document.fonts.load(
+        `400 30px ${FONT_SANS}`,
+        `60초 동안 아무것도 하지 않았습니다 ${MINUTE_GRAINS}의 1분을 12초 온전히 지켜보았습니다 완료 시각 쌓인 모래 치운 방해 하루의 무게 고요함 지수 지켜본 시간 혼합 실제 빠른 체험 남음 모자람 꼭 맞음 고른 일 없음 외 0123456789,.`,
+      ),
       document.fonts.load(`500 24px ${FONT_MONO}`, 'ONE MINUTE 0123456789 No.'),
     ]);
   } catch {
@@ -154,7 +210,7 @@ function drawStamp(ctx: CanvasRenderingContext2D, cx: number, cy: number, r: num
   const rr = r - 34;
   const date = `${d.getFullYear()}.${pad2(d.getMonth() + 1)}.${pad2(d.getDate())}`;
   arcText(g, 'ONE MINUTE · 60 SECONDS', rr, -Math.PI / 2, true, r * 0.018);
-  arcText(g, `600 GRAINS · ${date}`, rr, Math.PI / 2, false, r * 0.018);
+  arcText(g, `${fmtCount(GRAINS_PER_MINUTE)} GRAINS · ${date}`, rr, Math.PI / 2, false, r * 0.018);
   // 위·아래 호를 가르는 양옆 점
   for (const a of [0, Math.PI]) {
     g.beginPath();
@@ -256,7 +312,7 @@ export async function renderCard(canvas: HTMLCanvasElement, data: CardData, scal
   ctx.fillText('오늘의 온전한 1분', M, 228);
   ctx.fillStyle = COLORS.muted;
   ctx.font = `400 30px ${FONT_SANS}`;
-  ctx.fillText('60초 동안, 아무것도 하지 않았습니다.', M, 284);
+  ctx.fillText(cardSubtitle(data), M, 284);
 
   // 한 줄 다짐 (1~3줄) — 제목과 기록 표 사이 영역에서 세로 가운데
   ctx.fillStyle = COLORS.ink;
@@ -285,45 +341,70 @@ export async function renderCard(canvas: HTMLCanvasElement, data: CardData, scal
   ctx.lineTo(W - M, tableTop);
   ctx.stroke();
 
-  // 기록 표
-  const rows: [string, string][] = [
-    ['완료 시각', formatDateTime(data.completedAt)],
-    ['치운 방해', `${data.cleared} / ${data.total}`],
-    ['고요함 지수', `${Math.round(data.stillness)} / 100`],
-    ['흘러간 모래', '600알 = 60초'],
-    ['모드', data.speed === 1 ? '1× · 실제 60초' : '5× · 빠른 체험 12초'],
+  // 기록 표 — 막마다 이어진 기록 (1막 모래 → 2막 방해 → 3막 하루 → 4막 고요함·배속)
+  const day = cardDayText(data);
+  const rows: [string, string, string][] = [
+    ['완료 시각', formatDateTime(data.completedAt), ''],
+    ['쌓인 모래', cardSandText(data.act1Grains), ''],
+    ['치운 방해', `${data.cleared} / ${data.total}`, ''],
+    ['하루의 무게', day.main, day.note],
+    ['고요함 지수', `${Math.round(data.stillness)} / 100`, ''],
+    ['지켜본 시간', cardModeText(data), ''],
   ];
-  rows.forEach(([k, v], idx) => {
-    const y = tableTop + 70 + idx * 62;
+  const rowH = 56;
+  const valueX = M + 230;
+  // 도장(오른쪽) 영역과 겹치지 않는 값 최대 폭
+  const stampLeft = W - M - 150 - 138;
+  rows.forEach(([k, v, note], idx) => {
+    const y = tableTop + 66 + idx * rowH;
     ctx.textAlign = 'left';
     ctx.fillStyle = COLORS.muted;
     ctx.font = `400 26px ${FONT_SANS}`;
     ctx.fillText(k, M, y);
     ctx.fillStyle = COLORS.ink;
-    ctx.font = `600 32px ${FONT_SANS}`;
-    ctx.fillText(v, M + 230, y);
+    // 값(+덧말)이 길면 글자 크기를 줄여 도장과 겹치지 않게 한 줄에 맞춘다
+    const maxW = (y > tableTop + 20 && y < tableTop + 330 ? stampLeft - 18 : W - M) - valueX;
+    ctx.font = `400 21px ${FONT_SANS}`;
+    const nw = note ? ctx.measureText(note).width + 12 : 0;
+    let size = 32;
+    ctx.font = `600 ${size}px ${FONT_SANS}`;
+    while (size > 20 && ctx.measureText(v).width + nw > maxW) {
+      size -= 1;
+      ctx.font = `600 ${size}px ${FONT_SANS}`;
+    }
+    ctx.fillText(v, valueX, y);
+    if (note) {
+      const vw = ctx.measureText(v).width;
+      ctx.font = `400 21px ${FONT_SANS}`;
+      ctx.fillStyle = COLORS.muted;
+      ctx.fillText(note, valueX + vw + 12, y);
+    }
   });
 
-  // 600알 = 60열 × 10행 (1열 = 1초)
-  const bandTop = tableTop + 70 + rows.length * 62 + 30;
+  // 모래 바코드: 1,200알 = 60열 × 20알 (1열 = 1초 = 20알) — 고운 규사 10톤을 같은 비율로
+  const bandTop = tableTop + 66 + rows.length * rowH + 22;
   const cols = 60;
-  const rowsN = 10;
+  const rowsN = GRAINS_PER_SECOND;
   const gapX = (W - M * 2) / cols;
-  const gapY = 10.5;
+  const gapY = 90 / rowsN;
   for (let cIdx = 0; cIdx < cols; cIdx++) {
     for (let rIdx = 0; rIdx < rowsN; rIdx++) {
-      const x = M + gapX * (cIdx + 0.5) + (rnd() - 0.5) * 2.2;
-      const y = bandTop + rIdx * gapY + (rnd() - 0.5) * 2.2;
-      ctx.fillStyle = COLORS.sand[Math.floor(rnd() * 4)];
+      const x = M + gapX * (cIdx + 0.5) + (rnd() - 0.5) * 3.2;
+      const y = bandTop + rIdx * gapY + (rnd() - 0.5) * 1.6;
+      ctx.fillStyle = SAND_TONES[pickTone(rnd())];
       ctx.beginPath();
-      ctx.arc(x, y, 2.6 + rnd() * 1.4, 0, TAU);
+      ctx.arc(x, y, 1.5 + rnd() * 0.9, 0, TAU);
       ctx.fill();
     }
   }
   ctx.fillStyle = COLORS.muted;
   ctx.font = `500 18px ${FONT_MONO}`;
   ctx.textAlign = 'left';
-  ctx.fillText('600 GRAINS = 60 COLUMNS × 10 / s', M, bandTop + rowsN * gapY + 26);
+  ctx.fillText(
+    `${fmtCount(GRAINS_PER_MINUTE)} GRAINS = 60 COLUMNS × ${GRAINS_PER_SECOND} / s`,
+    M,
+    bandTop + (rowsN - 1) * gapY + 9 + 22,
+  );
 
   // 도장
   drawStamp(ctx, W - M - 150, tableTop + 170, 138, data.completedAt, rnd);

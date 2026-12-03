@@ -1,14 +1,25 @@
 // 4막 · 온전한 1분 — "지금, 아무것도 하지 않는 60초."
-// 유리 모래시계 안의 600알. 처음엔 한쪽 유리구에 고요히 가라앉아 있다.
+// 유리 모래시계 안의 고운 모래 1,200알. 처음엔 한쪽 유리구에 고요히 가라앉아 있다.
 // [모래시계 뒤집기]를 누르면 유리가 180° 부드럽게 회전하고(로컬 좌표에서 중력이 회전 →
-// 모래가 유리벽을 따라 미끄러진다), 목의 게이트가 0.1초마다 정확히 한 알씩 통과를 허가해
-// 600알 = 60초가 흐른다. 5× 모드는 같은 600알을 12초에.
+// 모래가 유리벽을 따라 미끄러진다), 목의 게이트가 0.05초마다 정확히 한 알씩 통과를 허가해
+// 1,200알 = 60초가 흐른다. 5× 모드는 같은 1,200알을 12초에.
+// 완료 판정은 타이머가 아니라 '실제로 목 아래로 빠져나간 알갱이 수(passed)'가 1,200이 되는 순간이다.
+// (허가 수 gated 는 시간을 재고, passed 는 물리 위치로 센다 — 마지막 몇 알이 목을 마저 빠져나가야 끝난다.)
 // 포인터를 격하게 흔들면 유리가 관성으로 흔들리고(관성력 −a 가 모래에 작용) 고요함 지수가 내려간다.
+// 무대 크기가 바뀌면 알갱이 반지름·해시 셀·좌표를 새 유리에 맞게 비례 재계산하고 안전하게 재투영한다.
 
-import { COLORS, FONT_MONO, GRAIN_R_MAX, GRAIN_R_MIN, GRAINS_PER_MINUTE, grainScaleFor, SECONDS_PER_GRAIN } from '../core/config';
+import {
+  COLORS,
+  FONT_MONO,
+  GRAIN_R_MAX,
+  GRAIN_R_MIN,
+  GRAINS_PER_MINUTE,
+  grainScaleFor,
+  SECONDS_PER_GRAIN,
+} from '../core/config';
 import { Scene, perf, type PointerInfo } from '../core/scene';
 import { clamp, easeInOutCubic, rand, TAU } from '../core/util';
-import { arrow, DEBUG_ACCENT, DEBUG_FAINT, DEBUG_INK, hud, label } from '../physics/debugDraw';
+import { arrow, DEBUG_ACCENT, DEBUG_FAINT, DEBUG_INK, hud, hudSize, label } from '../physics/debugDraw';
 import { FLAG_RELEASED, GrainSystem, randomGrain } from '../physics/grains';
 import { HourglassShape } from '../physics/hourglass';
 
@@ -23,6 +34,19 @@ export const PHRASES = [
 
 const FLIP_DURATION = 1.4;
 const GRAVITY = 1800;
+/** 알갱이 중심이 목 평면 아래로 반지름의 이 배수만큼 내려가면 '통과'로 센다 (목 가장 좁은 곳을 완전히 지남) */
+const PASS_DEPTH = 2;
+
+/** 모래가 한쪽 유리구 면적에서 차지하는 비율 (실제 모래시계처럼 절반 남짓) */
+const BULB_FILL = 0.58;
+
+/** 1,200알이 한쪽 유리구의 절반 남짓을 채우도록 알갱이 크기 배율 결정 (최초·리사이즈 모두 같은 식) */
+function fitGrainScale(w: number, h: number, H: number, maxHalf: number): number {
+  const neckGuess = 2.25 * GRAIN_R_MAX * 0.8;
+  const bulb = 2 * H * (neckGuess + (maxHalf - neckGuess) * HourglassShape.meanProfile());
+  const rFit = Math.sqrt((BULB_FILL * bulb * 0.8) / (GRAINS_PER_MINUTE * Math.PI));
+  return clamp(rFit / ((GRAIN_R_MIN + GRAIN_R_MAX) / 2), 0.55, Math.min(1, grainScaleFor(w, h) + 0.15));
+}
 
 export class Act4Hourglass extends Scene {
   readonly sys: GrainSystem;
@@ -31,7 +55,14 @@ export class Act4Hourglass extends Scene {
   speed: 1 | 5 = 1;
   /** 모래 시간 (0 → 60초) */
   sandTime = 0;
+  /** 게이트 통과 허가 수 (gated) — 0.05초(모래 시간)마다 1 */
   released = 0;
+  /** 실제로 목 아래로 빠져나간 알갱이 수 (passed) — 물리 위치로 센다 */
+  passed = 0;
+  /** 이번 1분이 실제로 흐른 시간(초, 배속과 무관한 실제 시간 · 마지막 알이 빠져나갈 때까지) */
+  elapsed = 0;
+  /** 이번 1분 동안 쓴 배속 순서 (예: [1, 5]) */
+  speedPath: (1 | 5)[] = [];
   stillness = 100;
   private scale = 1;
   private cx = 0;
@@ -52,15 +83,18 @@ export class Act4Hourglass extends Scene {
   private glassPad = 0;
   private flowActivity = 0;
   private hovering = false;
+  /** 통과 수가 늘지 않은 시간 (목 막힘 감지) */
+  private stall = 0;
+  private lastPassed = 0;
   onPhase: ((phase: HourglassPhase) => void) | null = null;
   onComplete: (() => void) | null = null;
 
   constructor(mobile: boolean) {
     super();
     this.mobile = mobile;
-    this.sys = new GrainSystem({ capacity: GRAINS_PER_MINUTE, iterations: 3 });
+    this.sys = new GrainSystem({ capacity: GRAINS_PER_MINUTE, iterations: 3, maxSpeed: 600 });
     // 아래쪽 알갱이를 더 무겁게 풀어 아래 칸에 실제 모래시계처럼 원뿔 더미가 선다 (중력 방향 기준이라 뒤집기 중에도 일관)
-    this.sys.massScaling = 0.2;
+    this.sys.massScaling = 0.35;
     this.sys.constraintHook = this.hourglassConstraint;
     this.sys.wallFriction = 0.45;
   }
@@ -87,31 +121,52 @@ export class Act4Hourglass extends Scene {
     const frame = 13;
     const H = Math.max(60, Math.round(capW * 1.6 - frame));
     const maxHalf = Math.max(30, capW - 20);
-    if (first) {
-      // 600알이 한쪽 유리구의 절반 남짓을 채우도록 알갱이 크기 배율 결정
-      const neckGuess = 2.25 * GRAIN_R_MAX * 0.8;
-      const bulb = 2 * H * (neckGuess + (maxHalf - neckGuess) * HourglassShape.meanProfile());
-      const rFit = Math.sqrt((0.52 * bulb * 0.8) / (GRAINS_PER_MINUTE * Math.PI));
-      this.scale = clamp(rFit / ((GRAIN_R_MIN + GRAIN_R_MAX) / 2), 0.55, Math.min(1, grainScaleFor(w, h) + 0.15));
-    }
+    // 알갱이 크기는 매 레이아웃마다 새 무대 기준으로 다시 정한다 (리사이즈해도 목·유리에 맞는 크기)
+    const prevScale = this.scale;
+    this.scale = fitGrainScale(w, h, H, maxHalf);
     const rMax = GRAIN_R_MAX * this.scale;
     const neckHalf = rMax * 2.25;
+    this.sys.trailWidth = ((GRAIN_R_MIN + GRAIN_R_MAX) / 2) * this.scale * 0.85;
     const prevShape = this.shape;
     this.shape = new HourglassShape(H, maxHalf, neckHalf);
     this.glassPad = 3;
+    // 해시 셀 크기 = 새 최대 지름 + 1
     this.sys.configureGrid(-maxHalf - 30, -H - 30, maxHalf + 30, H + 30, rMax);
-    if (!first && prevShape && this.initialized) {
-      // 리사이즈: 로컬 좌표를 비율로 옮긴다
-      const kx = maxHalf / prevShape.maxHalf;
-      const ky = H / prevShape.H;
-      for (let i = 0; i < this.sys.count; i++) {
-        this.sys.x[i] *= kx;
-        this.sys.px[i] *= kx;
-        this.sys.y[i] *= ky;
-        this.sys.py[i] *= ky;
-      }
-      this.sys.wake();
+    if (!first && prevShape && this.initialized && this.sys.count > 0) {
+      this.reproject(prevShape, this.scale / prevScale);
     }
+  }
+
+  /**
+   * 리사이즈: 반지름을 k 배로 바꾸고, 각 알갱이를 '유리 안 상대 위치'(높이 비율, 그 높이의 폭 비율)
+   * 그대로 새 유리로 옮긴 뒤 벽 안쪽으로 투영한다. 겹침은 속도를 남기지 않는 완화 스텝으로 푼다.
+   */
+  private reproject(prev: HourglassShape, k: number): void {
+    const shape = this.shape;
+    if (!shape) return;
+    const sys = this.sys;
+    sys.scaleRadii(k);
+    const ky = shape.H / prev.H;
+    for (let i = 0; i < sys.count; i++) {
+      const y0 = sys.y[i];
+      const w0 = prev.halfWidth(Math.abs(y0));
+      const tx = w0 > 1e-3 ? clamp(sys.x[i] / w0, -1, 1) : 0;
+      const r = sys.r[i];
+      const lim = shape.H - r - 0.5;
+      const y = clamp(y0 * ky, -lim, lim);
+      const w1 = shape.halfWidth(Math.abs(y));
+      const xl = Math.max(0, w1 - r - 0.5);
+      const x = clamp(tx * w1, -xl, xl);
+      sys.x[i] = x;
+      sys.y[i] = y;
+    }
+    this.setLocalGravity();
+    sys.relax(48, 1 / 120);
+    sys.wake();
+    this.countPassed();
+    this.lastPassed = this.passed;
+    this.stall = 0;
+    this.touch(true);
   }
 
   onFirstVisible(): void {
@@ -128,7 +183,7 @@ export class Act4Hourglass extends Scene {
     this.fillBulb(this.upstream);
   }
 
-  /** 한쪽 유리구(side: 로컬 y 부호)를 600알로 채우고 정착시킨다 */
+  /** 한쪽 유리구(side: 로컬 y 부호)를 1,200알로 채우고 정착시킨다 */
   private fillBulb(side: 1 | -1): void {
     const shape = this.shape;
     if (!shape) return;
@@ -176,6 +231,11 @@ export class Act4Hourglass extends Scene {
     for (let i = 0; i < this.sys.count; i++) this.sys.flags[i] &= ~FLAG_RELEASED;
     this.sandTime = 0;
     this.released = 0;
+    this.passed = 0;
+    this.lastPassed = 0;
+    this.stall = 0;
+    this.elapsed = 0;
+    this.speedPath = [];
     this.stillness = 100;
     this.agitation = 0;
     this.flipFrom = this.angle;
@@ -200,11 +260,18 @@ export class Act4Hourglass extends Scene {
 
   setSpeed(speed: 1 | 5): void {
     this.speed = speed;
+    if (this.phase === 'running') this.noteSpeed();
     this.touch(true);
+  }
+
+  /** 진행 중 배속이 바뀌면 순서를 기록 (카드에 정직하게 남기기 위해) */
+  private noteSpeed(): void {
+    if (this.speedPath[this.speedPath.length - 1] !== this.speed) this.speedPath.push(this.speed);
   }
 
   private setPhase(p: HourglassPhase): void {
     this.phase = p;
+    if (p === 'running') this.noteSpeed();
     this.onPhase?.(p);
   }
 
@@ -212,6 +279,11 @@ export class Act4Hourglass extends Scene {
     this.phase = 'idle';
     this.sandTime = 0;
     this.released = 0;
+    this.passed = 0;
+    this.lastPassed = 0;
+    this.stall = 0;
+    this.elapsed = 0;
+    this.speedPath = [];
     this.stillness = 100;
     this.agitation = 0;
     this.angle = 0;
@@ -250,16 +322,20 @@ export class Act4Hourglass extends Scene {
       sys.wake();
     }
     this.setLocalGravity();
-    // 5× 모드는 같은 600알을 12초에 흘려야 하므로 중력도 조금 강하게(목 통과 시간 단축)
+    // 5× 모드는 같은 1,200알을 12초에 흘려야 하므로 중력도 조금 강하게(목 통과 시간 단축)
     if (this.speed === 5 && this.phase === 'running') {
       sys.gx *= 1.8;
       sys.gy *= 1.8;
     }
 
-    // 2) 진행: 0.1초(모래 시간)마다 정확히 한 알씩 게이트 통과 허가
+    // 2) 진행: 0.05초(모래 시간)마다 정확히 한 알씩 게이트 통과 허가
     if (this.phase === 'running') {
-      this.sandTime += dt * this.speed;
-      const target = Math.min(GRAINS_PER_MINUTE, Math.floor(this.sandTime / SECONDS_PER_GRAIN) + 1);
+      this.elapsed += dt;
+      this.sandTime = Math.min(60, this.sandTime + dt * this.speed);
+      const target =
+        this.sandTime >= 60
+          ? GRAINS_PER_MINUTE
+          : Math.min(GRAINS_PER_MINUTE, Math.floor(this.sandTime / SECONDS_PER_GRAIN) + 1);
       while (this.released < target) {
         const i = this.shape.nearestToGate(sys, this.upstream);
         if (i < 0) {
@@ -273,6 +349,10 @@ export class Act4Hourglass extends Scene {
         this.released++;
         this.flowActivity = Math.min(1, this.flowActivity + 0.06);
       }
+      if (this.sandTime >= 60) {
+        // 60초(모래 시간)가 다 되면 게이트를 완전히 연다 — 완료는 아래에서 실제 통과 수로 판정
+        for (let i = 0; i < sys.count; i++) sys.flags[i] |= FLAG_RELEASED;
+      }
       // 목 위 알갱이의 아치(막힘)를 깨는 미세 진동
       const neckZone = this.shape.neckHalf * 4;
       for (let i = 0; i < sys.count; i++) {
@@ -281,14 +361,6 @@ export class Act4Hourglass extends Scene {
         if (ay > 0 && ay < neckZone && Math.abs(sys.x[i]) < neckZone) {
           sys.x[i] += rand(-0.04, 0.04);
         }
-      }
-      if (this.sandTime >= 60) {
-        this.sandTime = 60;
-        // 혹시 남은 알갱이가 있다면 게이트를 완전히 연다
-        for (let i = 0; i < sys.count; i++) sys.flags[i] |= FLAG_RELEASED;
-        this.released = GRAINS_PER_MINUTE;
-        this.setPhase('done');
-        this.onComplete?.();
       }
     }
 
@@ -315,6 +387,49 @@ export class Act4Hourglass extends Scene {
 
     sys.step(dt);
     this.flowActivity *= 0.97;
+
+    // 4) 실제 통과 수 + 완료 판정
+    if (this.phase === 'running') {
+      this.countPassed();
+      if (this.passed > this.lastPassed) {
+        this.lastPassed = this.passed;
+        this.stall = 0;
+      } else {
+        this.stall += dt;
+      }
+      // 허가받은 알갱이가 목에서 머뭇거리면(아치) 유리를 톡 치듯 목 근처만 살짝 흔든다
+      if (this.released > this.passed && this.stall > 0.3) this.unjamNeck(dt);
+      if (this.sandTime >= 60 && this.passed >= sys.count) {
+        this.setPhase('done');
+        this.onComplete?.();
+      }
+    }
+  }
+
+  /** 목 평면 아래로 완전히 빠져나간 알갱이 수 (현재 위치 기준) */
+  private countPassed(): void {
+    const sys = this.sys;
+    const up = this.upstream;
+    let n = 0;
+    for (let i = 0; i < sys.count; i++) if (sys.y[i] * up < -PASS_DEPTH * sys.r[i]) n++;
+    this.passed = n;
+  }
+
+  /** 목 근처(허가받은) 알갱이에 미세한 옆 흔들림 + 아래 방향 속도 — 막힘이 길수록 조금 더 */
+  private unjamNeck(dt: number): void {
+    const shape = this.shape;
+    if (!shape) return;
+    const sys = this.sys;
+    const up = this.upstream;
+    const zone = shape.neckHalf * 3;
+    const k = Math.min(3, 1 + this.stall);
+    for (let i = 0; i < sys.count; i++) {
+      if (!(sys.flags[i] & FLAG_RELEASED)) continue;
+      const s = sys.y[i] * up;
+      if (s < -PASS_DEPTH * sys.r[i] || s > zone || Math.abs(sys.x[i]) > zone) continue;
+      sys.addVelocity(i, rand(-14, 14) * k, -up * 26 * k, dt);
+    }
+    sys.wake();
   }
 
   idle(): boolean {
@@ -408,8 +523,8 @@ export class Act4Hourglass extends Scene {
     ctx.fillStyle = 'rgba(255, 253, 248, 0.55)';
     ctx.fill();
 
-    // 모래 (유리 로컬 좌표)
-    this.sys.draw(ctx, COLORS.sand);
+    // 고운 모래 (유리 로컬 좌표, 떨어지는 줄기에는 속도 방향 미세 꼬리)
+    this.sys.draw(ctx, { trails: !this.reduced });
 
     // 유리 윤곽
     ctx.strokeStyle = COLORS.ink;
@@ -520,14 +635,51 @@ export class Act4Hourglass extends Scene {
     arrow(ctx, 0, 0, this.sys.gx * 0.03, this.sys.gy * 0.03, DEBUG_ACCENT, 6, 1.4);
     ctx.restore();
     label(ctx, 'gate', this.cx + shape.neckHalf + 16, this.cy);
-    hud(ctx, [
-      `ACT 04 · HOURGLASS · GATED NECK`,
-      `phase    ${this.phase}  ×${this.speed}`,
-      `sand t   ${this.sandTime.toFixed(1)} s  released ${this.released}/600`,
-      `angle    ${((this.angle * 180) / Math.PI).toFixed(1)}°  g_local (${this.sys.gx.toFixed(0)}, ${this.sys.gy.toFixed(0)})`,
-      `neck     ${(shape.neckHalf * 2).toFixed(1)} px · 1 grain / ${(0.1 / this.speed).toFixed(2)} s`,
-      `shake    ${Math.hypot(this.ovx, this.ovy).toFixed(0)} px/s · stillness ${this.stillness.toFixed(0)}`,
-      `step     ${this.sys.lastStepMs.toFixed(2)} ms · ${perf.fps.toFixed(0)} fps`,
-    ]);
+    this.drawHud(ctx, shape);
+  }
+
+  /**
+   * [물리 보기] 수치 HUD — 멈춰 선 모래시계(프레임 포함)의 경계 상자 바깥 여백에만 둔다.
+   * 왼쪽 여백: 진행 상태(gated 허가 수 · passed 실제 통과 수), 오른쪽 여백: 물리 수치.
+   * 여백이 좁으면 '이름 / 값'을 두 줄로 나누고, 그래도 넘치면 글자를 줄인다.
+   */
+  private drawHud(ctx: CanvasRenderingContext2D, shape: HourglassShape): void {
+    const halfW = shape.maxHalf + 20 + 3; // 나무 판 반폭 + 선 두께
+    const margin = this.cx - halfW - 8; // 무대 가장자리 ~ 프레임 사이 (사이 간격 8px)
+    const deg = (((this.angle * 180) / Math.PI) % 360).toFixed(0);
+    const left: [string, string][] = [
+      ['ACT 04', 'HOURGLASS'],
+      ['phase', `${this.phase} ×${this.speed}`],
+      ['sand t', `${this.sandTime.toFixed(1)} s`],
+      ['gated', `${this.released}/${GRAINS_PER_MINUTE}`],
+      ['passed', `${this.passed}/${GRAINS_PER_MINUTE}`],
+    ];
+    const right: [string, string][] = [
+      ['neck', `${(shape.neckHalf * 2).toFixed(1)} px`],
+      ['rate', `1/${+(SECONDS_PER_GRAIN / this.speed).toFixed(3)} s`],
+      ['angle', `${deg}°`],
+      ['g', `${this.sys.gx.toFixed(0)},${this.sys.gy.toFixed(0)}`],
+      ['still', `${this.stillness.toFixed(0)}`],
+      ['step', `${this.sys.lastStepMs.toFixed(2)} ms`],
+      ['fps', `${perf.fps.toFixed(0)}`],
+    ];
+    const build = (pairs: [string, string][], split: boolean): string[] =>
+      split ? pairs.flatMap(([k, v]) => [k, ` ${v}`]) : pairs.map(([k, v]) => `${k.padEnd(6)} ${v}`);
+    const place = (pairs: [string, string][]): { lines: string[]; font: number; w: number } => {
+      for (const font of [10, 9, 8]) {
+        for (const split of [false, true]) {
+          const lines = build(pairs, split);
+          const sz = hudSize(ctx, lines, font);
+          if (sz.w <= margin && sz.h <= this.h - 12) return { lines, font, w: sz.w };
+        }
+      }
+      const lines = build(pairs, true);
+      return { lines, font: 8, w: hudSize(ctx, lines, 8).w };
+    };
+    const a = place(left);
+    const b = place(right);
+    // 상자 바깥 모서리가 무대 가장자리에서 4px 안쪽
+    hud(ctx, a.lines, 10, 9, a.font);
+    hud(ctx, b.lines, this.w - 4 - b.w + 6, 9, b.font);
   }
 }

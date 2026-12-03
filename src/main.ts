@@ -3,15 +3,36 @@
 
 import './styles.css';
 import { sandAudio } from './audio/sandAudio';
-import { CARD_H, CARD_W, downloadCard, LINE_SUGGESTIONS, renderCard, type CardData } from './card/receiptCard';
-import { detectTier, FONT_MONO, FONT_SANS, GRAINS_PER_MINUTE } from './core/config';
+import {
+  CARD_H,
+  CARD_W,
+  cardDayText,
+  cardModeText,
+  cardSandText,
+  downloadCard,
+  LINE_SUGGESTIONS,
+  renderCard,
+  type CardData,
+} from './card/receiptCard';
+import { detectTier, fmtCount, FONT_MONO, FONT_SANS, GRAINS_PER_MINUTE } from './core/config';
 import { Engine, Stage } from './core/stage';
 import { announce, appState } from './core/state';
-import { $, formatClock, formatDateTime, formatMinutes, joinKorean, safeStorage, setText, withJosa } from './core/util';
+import {
+  $,
+  formatClock,
+  formatDateTime,
+  formatMinutes,
+  joinKorean,
+  safeStorage,
+  setText,
+  withJosa,
+  withRo,
+} from './core/util';
 import { Act1Fall } from './scenes/act1Fall';
 import { Act2Wall, NOTICES } from './scenes/act2Wall';
 import { Act3Balance, PRESETS, VALUES } from './scenes/act3Balance';
 import { Act4Hourglass, PHRASES, type HourglassPhase } from './scenes/act4Hourglass';
+import { setBridge } from './ui/bridges';
 import { applyPaperNoise } from './ui/paper';
 import { bindToggle, initActIndicator } from './ui/topbar';
 
@@ -91,7 +112,9 @@ initActIndicator();
 // ---------------------------------------------------------------------------
 
 const a1Count = $('#a1-count');
+const a1Unit = $('#a1-unit');
 const a1Sec = $('#a1-sec');
+const a1Tail = $('#a1-tail');
 const a1Bar = $('#a1-bar');
 $('#a1-handful').addEventListener('click', () => {
   act1.addHandful();
@@ -100,10 +123,23 @@ $('#a1-handful').addEventListener('click', () => {
 
 function updateAct1(): void {
   const n = act1.grainCount();
-  setText(a1Count, String(n));
+  // 1,200알을 넘기면 'n / 1,200알' 대신 누계와 목표 초과를 함께: 쌓인 모래 1,236알 (목표 1,200알 초과 · 61.8초)
+  const over = n > GRAINS_PER_MINUTE;
+  setText(a1Count, fmtCount(n));
+  setText(a1Unit, over ? `알 (목표 ${fmtCount(GRAINS_PER_MINUTE)}알 초과` : ` / ${fmtCount(GRAINS_PER_MINUTE)}알`);
   setText(a1Sec, act1.secondsWorth().toFixed(1));
+  setText(a1Tail, over ? '초)' : '초');
   const t = `scaleX(${Math.min(1, n / GRAINS_PER_MINUTE).toFixed(4)})`;
   if (a1Bar.style.transform !== t) a1Bar.style.transform = t;
+
+  // 공유 상태 파이프라인: 1막 → 2막 (손으로 더한 모래는 2막 투입구로 이어진다)
+  appState.act1Grains = n;
+  if (act1.added !== appState.act1Added) {
+    appState.act1Added = act1.added;
+    act2.setCarry(act1.added);
+  }
+  const extra = act1.added > 0 ? ` · 손으로 더한 ${fmtCount(act1.added)}알도 함께` : '';
+  setBridge(1, n > 0 ? 'flow' : 'idle', `01 → 02 · 쌓인 모래 ${fmtCount(n)}알${extra}`, 1.8);
 }
 
 // ---------------------------------------------------------------------------
@@ -154,6 +190,9 @@ act2.onChange = (remaining, clearedIndex) => {
   });
   appState.clearedDistractions = 5 - remaining;
   a2Clear.disabled = remaining === 0;
+  updateBridge2();
+  // 2막의 결과(치운 수)는 3막 문장으로 이어진다
+  updateAct3();
   if (remaining === 0) {
     setText(a2Text, '비로소 시간이 흐르기 시작합니다.');
   } else if (remaining === 5) {
@@ -171,6 +210,20 @@ act2.onChange = (remaining, clearedIndex) => {
   }
   lastRemaining = remaining;
 };
+
+/** 2막 → 3막 브리지: 막혀 있으면 멈춘 모래, 치울수록 빨리 흐른다 */
+function updateBridge2(): void {
+  const c = appState.clearedDistractions;
+  const total = appState.totalDistractions;
+  if (c === 0) setBridge(2, 'blocked', `02 → 03 · 알림 ${total}개에 막혀 있음`);
+  else
+    setBridge(
+      2,
+      'flow',
+      c === total ? `02 → 03 · 치운 방해 ${c} / ${total} · 흐름이 열렸습니다` : `02 → 03 · 치운 방해 ${c} / ${total}`,
+      3.2 - c * 0.34,
+    );
+}
 
 // ---------------------------------------------------------------------------
 // 3막
@@ -232,17 +285,26 @@ function act3Sentence(): string {
   const items = VALUES.filter((v) => ids.has(v.id));
   const S = items.reduce((a, v) => a + v.minutes, 0);
   if (items.length === 0) {
-    if (M === 1) return '1분은 가볍습니다. 저울이 거의 기울지 않을 만큼요. 그런데 이 1분이 하루에 몇 번이나 모일까요?';
-    return `하루 ${Mtxt}, 모래 ${act3.targetGrains()}알이 오른쪽 접시를 끌어내립니다. 왼쪽 접시에 그 시간으로 할 수 있었던 일을 올려 보세요.`;
+    // 2막에서 치운 알림 수가 3막의 첫 문장으로 이어진다
+    const c = appState.clearedDistractions;
+    if (M === 1) {
+      return c > 0
+        ? `방금 치운 알림 ${c}개처럼, 1분은 가볍습니다. 저울이 거의 기울지 않을 만큼요. 그런데 이 1분이 하루에 몇 번이나 모일까요?`
+        : '1분은 가볍습니다. 저울이 거의 기울지 않을 만큼요. 그런데 이 1분이 하루에 몇 번이나 모일까요?';
+    }
+    const lead = c > 0 ? `방금 치운 알림 ${c}개처럼 1분씩` : '알림 하나에 1분씩';
+    return `${lead}, 하루 ${M}번이면 ${Mtxt} — 모래 ${fmtCount(act3.targetGrains())}알이 오른쪽 접시를 끌어내립니다. 왼쪽 접시에 그 시간으로 할 수 있었던 일을 올려 보세요.`;
   }
   const names = joinKorean(items.map((v) => v.obj));
-  const tol = Math.max(3, M * 0.12);
-  if (Math.abs(S - M) <= tol) return `하루 ${Mtxt}의 알림을 비우면, ${withJosa(names, '을', '를')} 얻습니다.`;
+  // 저울이 보여 주는 사실 그대로: 꼭 맞으면 '채울 수 있다', 남으면 '남는다', 모자라면 '모자란다'
+  if (S === M) return `${withRo(names)} 하루 ${withJosa(Mtxt, '을', '를')} 온전히 채울 수 있습니다.`;
   if (S < M) {
-    return `하루 ${Mtxt}의 알림을 비우면, ${withJosa(names, '을', '를')} 얻고도 ${formatMinutes(M - S)}이 남습니다.`;
+    return `하루 ${Mtxt}의 알림을 비우면, ${withJosa(names, '을', '를')} 얻고도 ${withJosa(formatMinutes(M - S), '이', '가')} 남습니다.`;
   }
-  return `${names}에는 ${formatMinutes(S)}이 필요합니다. 하루 ${withJosa(Mtxt, '으로는', '로는')} 아직 닿지 않는 무게예요.`;
+  return `${names}에는 ${withJosa(formatMinutes(S), '이', '가')} 필요합니다. 하루 ${withJosa(Mtxt, '을', '를')} 비워도 ${withJosa(formatMinutes(S - M), '이', '가')} 모자랍니다. 활동을 조절하거나 시간을 더 비워 보세요.`;
 }
+
+const a4Context = $('#a4-context');
 
 function updateAct3(): void {
   setText(a3Summary, act3Sentence());
@@ -251,9 +313,21 @@ function updateAct3(): void {
     a3Weights,
     `오른쪽 ${formatMinutes(act3.presetMinutes)} · 모래 ${act3.grainsInPan()}/${act3.targetGrains()}알   왼쪽 ${lm > 0 ? formatMinutes(lm) : '0분'}   기울기 ${(act3.beam.theta * 57.2958).toFixed(1)}°`,
   );
+  // 공유 상태 파이프라인: 3막 선택 → 4막 맥락 문장 · 브리지 · 보관 카드
+  const ids = new Set(act3.selectedIds());
+  appState.act3Minutes = act3.presetMinutes;
+  appState.act3Picks = VALUES.filter((v) => ids.has(v.id)).map((v) => ({
+    id: v.id,
+    short: v.short,
+    obj: v.obj,
+    minutes: v.minutes,
+  }));
+  const Mtxt = formatMinutes(act3.presetMinutes);
+  setText(a4Context, act3.presetMinutes === 1 ? '그 1분을, 이번에는 온전히.' : `하루 ${Mtxt} 가운데, 지금 단 1분.`);
+  setBridge(3, 'flow', `03 → 04 · 하루 ${Mtxt} → 지금 1분`, 2.2);
+  updateSuggestions();
 }
 act3.onChange = updateAct3;
-updateAct3();
 
 // ---------------------------------------------------------------------------
 // 4막 + 보관 카드
@@ -299,27 +373,44 @@ act4.onPhase = (phase) => {
   if (phase === 'flipping') {
     sandAudio.whoosh();
     setPhrase(-1, '모래시계를 뒤집는 중…');
+    setBridge(4, 'idle', '04 → 05 · 1분이 흐르는 중');
   } else if (phase === 'running') {
+    setBridge(4, 'idle', '04 → 05 · 1분이 흐르는 중');
     announce(act4.speed === 1 ? '1분이 시작되었습니다.' : '5배속으로 1분이 시작되었습니다.');
   } else if (phase === 'idle') {
     setPhrase(-2, '모래시계를 뒤집으면, 1분이 시작됩니다.');
+    setBridge(4, 'idle', '04 → 05 · 모래시계를 기다리는 중');
   }
 };
 
 act4.onComplete = () => {
   sandAudio.chime();
+  // 완료 판정은 1,200알이 실제로 목을 빠져나간 순간 (act4Hourglass) — 그때의 파이프라인 전체를 기록한다
   appState.lastMinute = {
     completedAt: new Date(),
     stillness: Math.round(act4.stillness),
     cleared: appState.clearedDistractions,
     total: appState.totalDistractions,
-    speed: act4.speed,
+    speedPath: act4.speedPath.length ? [...act4.speedPath] : [act4.speed],
+    elapsed: act4.elapsed,
+    act1Grains: appState.act1Grains,
+    act1Added: appState.act1Added,
+    act2Flowed: appState.act2Flowed,
+    act3Minutes: appState.act3Minutes,
+    act3Picks: appState.act3Picks.map((p) => ({ ...p })),
   };
+  // 카드의 한 줄은 사용자가 아직 고치지 않았다면 3막에서 고른 일의 다짐으로
+  if (!lineEdited) {
+    const pick = VALUES.find((v) => v.id === appState.act3Picks[0]?.id);
+    cardLine.value = pick ? pick.pledge : LINE_SUGGESTIONS[0];
+  }
+  updateSuggestions();
   setPhrase(3, PHRASES[3]);
   cardPanel.hidden = false;
   a4CardLink.hidden = false;
+  setBridge(4, 'flow', '04 → 05 · 온전한 1분이 카드에 기록되었습니다', 2.4);
   void refreshCard();
-  announce('1분이 지났습니다. 아래에 오늘의 1분 보관 카드가 열렸습니다.');
+  announce(`${fmtCount(GRAINS_PER_MINUTE)}알이 모두 떨어졌습니다. 1분이 지났습니다. 아래에 오늘의 1분 보관 카드가 열렸습니다.`);
 };
 
 a4Flip.addEventListener('click', () => {
@@ -354,7 +445,11 @@ function cardData(): CardData | null {
     cleared: m.cleared,
     total: m.total,
     stillness: m.stillness,
-    speed: m.speed,
+    speedPath: m.speedPath,
+    elapsed: m.elapsed,
+    act1Grains: m.act1Grains,
+    act3Minutes: m.act3Minutes,
+    act3Picks: m.act3Picks.map((p) => ({ short: p.short, minutes: p.minutes })),
   };
 }
 
@@ -363,27 +458,44 @@ async function refreshCard(): Promise<void> {
   const data = cardData();
   if (!data) return;
   setText($('#card-time'), formatDateTime(data.completedAt));
+  setText($('#card-sand'), cardSandText(data.act1Grains));
   setText($('#card-cleared'), `${data.cleared} / ${data.total}`);
+  const day = cardDayText(data);
+  setText($('#card-day'), `${day.main} · ${day.note}`);
   setText($('#card-still'), `${data.stillness} / 100`);
+  setText($('#card-mode'), cardModeText(data));
   await renderCard(cardCanvas, data, 1);
 }
 
+let lineEdited = false;
 cardLine.addEventListener('input', () => {
+  lineEdited = true;
   window.clearTimeout(cardTimer);
   cardTimer = window.setTimeout(() => void refreshCard(), 160);
 });
 
-LINE_SUGGESTIONS.forEach((s) => {
-  const b = document.createElement('button');
-  b.type = 'button';
-  b.className = 'suggestion';
-  b.textContent = s;
-  b.addEventListener('click', () => {
-    cardLine.value = s;
-    void refreshCard();
-  });
-  cardSuggestions.appendChild(b);
-});
+/** 추천 문구: 3막에서 고른 일의 다짐이 먼저, 그다음 기본 문구 */
+let suggestionKey = '';
+function updateSuggestions(): void {
+  const picks = VALUES.filter((v) => appState.act3Picks.some((p) => p.id === v.id)).map((v) => v.pledge);
+  const list = [...picks, ...LINE_SUGGESTIONS].filter((v, k, arr) => arr.indexOf(v) === k).slice(0, 4);
+  const key = list.join('|');
+  if (key === suggestionKey) return;
+  suggestionKey = key;
+  cardSuggestions.textContent = '';
+  for (const text of list) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'suggestion';
+    b.textContent = text;
+    b.addEventListener('click', () => {
+      cardLine.value = text;
+      lineEdited = true;
+      void refreshCard();
+    });
+    cardSuggestions.appendChild(b);
+  }
+}
 
 cardSave.addEventListener('click', async () => {
   const data = cardData();
@@ -427,9 +539,12 @@ $('#restart').addEventListener('click', () => {
   cardPanel.hidden = true;
   a4CardLink.hidden = true;
   cardLine.value = LINE_SUGGESTIONS[0];
+  lineEdited = false;
   phraseShown = -3;
   setPhrase(-2, '모래시계를 뒤집으면, 1분이 시작됩니다.');
   updateAct3();
+  updateBridge2();
+  setBridge(4, 'idle', '04 → 05 · 모래시계를 기다리는 중');
   window.scrollTo({ top: 0, behavior: reduced ? 'auto' : 'smooth' });
   ($('#act1-title') as HTMLElement).setAttribute('tabindex', '-1');
   ($('#act1-title') as HTMLElement).focus({ preventScroll: true });
@@ -440,9 +555,14 @@ $('#restart').addEventListener('click', () => {
 // 엔진 시작
 // ---------------------------------------------------------------------------
 
+// 초기 상태 (3막 문장·4막 맥락·브리지·추천 문구)
+updateAct3();
+updateBridge2();
+
 for (const st of stages) engine.add(st);
 engine.onFrame = () => {
   updateAct1();
+  appState.act2Flowed = act2.flowed;
   updateAct4();
   if (sandAudio.enabled) {
     let a = 0;

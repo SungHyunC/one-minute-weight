@@ -2,19 +2,39 @@
 // ------------------------------------------------------------
 // - 위치 Verlet 적분 (x, px)
 // - Uniform spatial hash grid (counting sort, 할당 없음) 로 O(N) 근접 탐색
+//   + 스텝마다 첫 반복에서 '가까운 쌍' 후보 목록을 만들어 나머지 반복은 그 목록만 푼다 (격자 재탐색 생략)
 // - Position-Based Dynamics: 스텝마다 N회 위치 보정 (Gauss-Seidel)
 // - 접선 마찰(정지/운동 마찰 원뿔, Macklin et al. 2014 방식) → 실제 안식각 형성
 // - 캡슐 선분 충돌체(정적·운동학) + 장면별 추가 제약 훅(OBB 강체, 모래시계 등)
 // - 속도 상한 + 미세 진동 정지(sleep)로 폭발과 떨림을 억제
+// - 그리기: 고운 규사 스프라이트 아틀라스(sandSprites) drawImage + 빠른 알갱이의 속도 방향 미세 꼬리
 // 모든 단위는 무대(stage) 로컬 CSS 픽셀, 초.
 
+import { SAND_TONES } from '../core/config';
 import { TAU } from '../core/util';
+import { pickGrainCode, sandAtlas } from './sandSprites';
 import type { Segment } from './segment';
 
 export const FLAG_RELEASED = 1; // 모래시계 게이트 통과 허가
 export const FLAG_FADING = 2; // 사라지는 중 (반지름 축소)
 export const FLAG_COUNTED = 4; // 접시 안에 들어와 무게로 계산됨
 export const FLAG_GHOST = 8; // 충돌 무시 (연출용)
+
+/** 후보 쌍 기록 거리 = 접촉 거리 × 이 값 (반복 사이에 가까워지는 쌍까지 미리 담는 여유) */
+const CAND_SKIN = 1.45;
+
+export interface GrainDrawOptions {
+  /** 빠르게 움직이는 알갱이 뒤의 속도 방향 미세 꼬리 (모션 줄이기에서는 끈다) */
+  trails?: boolean;
+  /** 알갱이별 투명도 (0 이하면 그리지 않음) */
+  alphaFor?: (i: number) => number;
+}
+
+/** 꼬리 색 (밝은·중간·어두운 톤 묶음). [0] 머리 쪽의 짧고 진한 부분, [1] 끝까지 이어지는 가늘고 옅은 부분 */
+const TRAIL_COLORS = [
+  ['rgba(228, 210, 176, 0.36)', 'rgba(199, 155, 100, 0.3)', 'rgba(128, 92, 58, 0.26)'],
+  ['rgba(228, 210, 176, 0.15)', 'rgba(199, 155, 100, 0.13)', 'rgba(128, 92, 58, 0.12)'],
+] as const;
 
 export interface GrainOptions {
   capacity: number;
@@ -62,9 +82,15 @@ export class GrainSystem {
    * 반복 횟수가 적은 PBD 에서 더미가 서서히 가라앉고 옆으로 퍼지는(안식각이 무너지는) 현상을 막는다.
    */
   massScaling = 0;
+  private readonly expLut = new Float32Array(513);
+  private expLutMs = -1;
   private gnx = 0;
   private gny = 1;
   wallFriction = 0.55;
+  /** 직전 스텝의 dt (꼬리 길이 = 속도 × 시간 계산용) */
+  lastDt = 1 / 120;
+  /** 꼬리 선 굵기 (CSS px) — 장면이 알갱이 크기에 맞춰 정한다 */
+  trailWidth = 1.3;
 
   readonly segments: Segment[] = [];
 
@@ -82,6 +108,12 @@ export class GrainSystem {
   private cellFill: Int32Array = new Int32Array(1);
   private sorted: Int32Array;
   private cellOf: Int32Array;
+  // 후보 쌍 목록: 첫 반복에서 격자로 찾은 '가까운 쌍'을 기록해 두고, 나머지 반복은 이 목록만 푼다
+  private readonly candA: Int32Array;
+  private readonly candB: Int32Array;
+  private candN = 0;
+  private recording = false;
+  private candOverflow = false;
 
   // 통계 (물리 보기 HUD)
   contacts = 0;
@@ -106,6 +138,8 @@ export class GrainSystem {
     this.touch = new Uint8Array(n);
     this.sorted = new Int32Array(n);
     this.cellOf = new Int32Array(n);
+    this.candA = new Int32Array(n * 6);
+    this.candB = new Int32Array(n * 6);
     if (opts.gravity !== undefined) this.gy = opts.gravity;
     if (opts.iterations !== undefined) this.iterations = opts.iterations;
     if (opts.friction !== undefined) this.mu = opts.friction;
@@ -176,6 +210,39 @@ export class GrainSystem {
   addVelocity(i: number, vx: number, vy: number, dt: number): void {
     this.px[i] -= vx * dt;
     this.py[i] -= vy * dt;
+  }
+
+  /**
+   * 무대 크기가 바뀌었을 때: 모든 알갱이 반지름을 k 배로 (질량 ∝ 면적 유지).
+   * 페이드 중인 알갱이(r = r0 · 진행도)도 비율이 그대로 유지된다.
+   */
+  scaleRadii(k: number): void {
+    if (!(k > 0) || Math.abs(k - 1) < 1e-6) return;
+    for (let i = 0; i < this.count; i++) {
+      this.r[i] *= k;
+      this.r0[i] *= k;
+      this.im[i] = 1 / (this.r0[i] * this.r0[i]);
+    }
+    this.quietSteps = 0;
+  }
+
+  /** 모든 알갱이 속도를 0 으로 (Verlet: 이전 위치 = 현재 위치) */
+  zeroVelocities(): void {
+    this.px.set(this.x.subarray(0, this.count));
+    this.py.set(this.y.subarray(0, this.count));
+  }
+
+  /**
+   * 안전한 재투영: 겹침을 위치 보정으로만 풀고, 그 보정이 속도(Verlet)로 남아 튀지 않도록
+   * 매 스텝 속도를 지운다. 리사이즈 직후 반지름·좌표가 한꺼번에 바뀌었을 때 사용.
+   */
+  relax(steps: number, dt: number): void {
+    this.zeroVelocities();
+    for (let k = 0; k < steps; k++) {
+      this.step(dt);
+      this.zeroVelocities();
+    }
+    this.quietSteps = 0;
   }
 
   velocityX(i: number, dt: number): number {
@@ -263,6 +330,7 @@ export class GrainSystem {
 
   step(dt: number): void {
     const t0 = performance.now();
+    this.lastDt = dt;
     const gl = Math.hypot(this.gx, this.gy) || 1;
     this.gnx = this.gx / gl;
     this.gny = this.gy / gl;
@@ -271,7 +339,19 @@ export class GrainSystem {
     this.contacts = 0;
     this.touch.fill(0, 0, this.count);
     for (let it = 0; it < this.iterations; it++) {
-      this.solvePairs();
+      if (it === 0) {
+        // 넓은 단계: 격자 3×3 이웃 탐색 + 가까운 쌍(접촉 거리 × CAND_SKIN 이내) 기록 + 풀기
+        this.candN = 0;
+        this.candOverflow = false;
+        this.recording = true;
+        this.solvePairs();
+        this.recording = false;
+      } else if (this.candOverflow) {
+        this.solvePairs();
+      } else {
+        // 좁은 단계: 기록된 후보 쌍만 같은 순서로 다시 푼다 (격자 재탐색 없음)
+        this.solveCandidates();
+      }
       this.solveSegments();
       if (this.constraintHook) this.constraintHook(it, dt);
     }
@@ -304,6 +384,13 @@ export class GrainSystem {
       X[i] += vx + ax;
       Y[i] += vy + ay;
     }
+  }
+
+  /** 질량 스케일링 표: expLut[k] = exp(−ms · (k − 256) / 32) */
+  private buildExpLut(): void {
+    const ms = this.massScaling;
+    for (let k = 0; k <= 512; k++) this.expLut[k] = Math.exp((-ms * (k - 256)) / 32);
+    this.expLutMs = ms;
   }
 
   private buildGrid(): void {
@@ -342,17 +429,21 @@ export class GrainSystem {
   }
 
   private solvePairs(): void {
+    const n = this.count;
     const cols = this.cols;
     const rows = this.rows;
     const start = this.cellStart;
     const count = this.cellCount;
     const sorted = this.sorted;
-    const cells = cols * rows;
-    for (let c = 0; c < cells; c++) {
-      const cnt = count[c];
-      if (cnt === 0) continue;
-      const cs = start[c];
-      const ce = cs + cnt;
+    const cellOf = this.cellOf;
+    // 정렬된 배열은 셀 번호 순(래스터 순)으로 묶여 있으므로, 그 묶음을 따라가면
+    // 빈 셀을 하나도 들르지 않고 '알갱이가 있는 셀'만 같은 순서로 처리한다 (고운 모래 = 셀 수가 많음).
+    let a0 = 0;
+    while (a0 < n) {
+      const c = cellOf[sorted[a0]];
+      const cs = a0;
+      const ce = cs + count[c];
+      a0 = ce;
       const cx = c % cols;
       const cy = (c - cx) / cols;
       const hasRight = cx + 1 < cols;
@@ -364,17 +455,17 @@ export class GrainSystem {
         for (let b = a + 1; b < ce; b++) this.pair(i, sorted[b]);
         // 반쪽 이웃: →, ↙, ↓, ↘ (각 쌍을 한 번만 처리)
         if (hasRight) {
-          const n = c + 1;
-          const s = start[n];
-          const e = s + count[n];
+          const nb = c + 1;
+          const s = start[nb];
+          const e = s + count[nb];
           for (let b = s; b < e; b++) this.pair(i, sorted[b]);
         }
         if (hasDown) {
           const d = c + cols;
           if (hasLeft) {
-            const n = d - 1;
-            const s = start[n];
-            const e = s + count[n];
+            const nb = d - 1;
+            const s = start[nb];
+            const e = s + count[nb];
             for (let b = s; b < e; b++) this.pair(i, sorted[b]);
           }
           {
@@ -383,9 +474,9 @@ export class GrainSystem {
             for (let b = s; b < e; b++) this.pair(i, sorted[b]);
           }
           if (hasRight) {
-            const n = d + 1;
-            const s = start[n];
-            const e = s + count[n];
+            const nb = d + 1;
+            const s = start[nb];
+            const e = s + count[nb];
             for (let b = s; b < e; b++) this.pair(i, sorted[b]);
           }
         }
@@ -393,17 +484,51 @@ export class GrainSystem {
     }
   }
 
-  /** 두 알갱이 접촉: 침투 해소 + 위치 기반 마찰 */
+  /** 격자 이웃 쌍: (첫 반복이면) 후보로 기록하고, 닿아 있으면 푼다 */
   private pair(i: number, j: number): void {
-    const X = this.x;
-    const Y = this.y;
-    let dx = X[j] - X[i];
-    let dy = Y[j] - Y[i];
+    const dx = this.x[j] - this.x[i];
+    const dy = this.y[j] - this.y[i];
     const rr = this.r[i] + this.r[j];
     const d2 = dx * dx + dy * dy;
-    if (d2 >= rr * rr) return;
-    const fl = this.flags;
-    if ((fl[i] | fl[j]) & FLAG_GHOST) return;
+    const rs = rr * CAND_SKIN;
+    if (d2 >= rs * rs) return;
+    if ((this.flags[i] | this.flags[j]) & FLAG_GHOST) return;
+    if (this.recording) {
+      const n = this.candN;
+      if (n < this.candA.length) {
+        this.candA[n] = i;
+        this.candB[n] = j;
+        this.candN = n + 1;
+      } else {
+        this.candOverflow = true;
+      }
+    }
+    if (d2 < rr * rr) this.resolve(i, j, dx, dy, d2, rr);
+  }
+
+  /** 후보 쌍 목록만 다시 풀기 */
+  private solveCandidates(): void {
+    const A = this.candA;
+    const B = this.candB;
+    const X = this.x;
+    const Y = this.y;
+    const R = this.r;
+    const n = this.candN;
+    for (let k = 0; k < n; k++) {
+      const i = A[k];
+      const j = B[k];
+      const dx = X[j] - X[i];
+      const dy = Y[j] - Y[i];
+      const rr = R[i] + R[j];
+      const d2 = dx * dx + dy * dy;
+      if (d2 < rr * rr) this.resolve(i, j, dx, dy, d2, rr);
+    }
+  }
+
+  /** 두 알갱이 접촉: 침투 해소 + 위치 기반 마찰 */
+  private resolve(i: number, j: number, dx: number, dy: number, d2: number, rr: number): void {
+    const X = this.x;
+    const Y = this.y;
     let d = Math.sqrt(d2);
     if (d < 1e-5) {
       // 완전히 겹친 경우: 임의 방향으로 분리
@@ -418,10 +543,12 @@ export class GrainSystem {
     let wi = this.im[i];
     const wj = this.im[j];
     if (this.massScaling > 0) {
-      // (Xi − Xj)·ĝ > 0 이면 i 가 더 아래(깊은 쪽) → i 를 더 무겁게(역질량을 작게)
+      // (Xi − Xj)·ĝ > 0 이면 i 가 더 아래(깊은 쪽) → i 를 더 무겁게(역질량을 작게): wi · exp(−ms·depth)
+      // exp 는 깊이 [−8, 8]px 를 1/32px 간격으로 미리 계산한 표에서 읽는다 (접촉마다 Math.exp 호출 생략)
+      if (this.expLutMs !== this.massScaling) this.buildExpLut();
       const depth = -(dx * this.gnx + dy * this.gny);
-      const k = this.massScaling * (depth > 8 ? 8 : depth < -8 ? -8 : depth);
-      wi *= Math.exp(-k);
+      const t = (depth > 8 ? 8 : depth < -8 ? -8 : depth) * 32 + 256;
+      wi *= this.expLut[t | 0];
     }
     const ws = wi + wj;
     const s = pen / ws;
@@ -560,24 +687,105 @@ export class GrainSystem {
   // 그리기
   // ---------------------------------------------------------------------------
 
-  /** 색상별로 경로를 묶어 한 번에 채운다 (fill 호출 4회). */
-  draw(ctx: CanvasRenderingContext2D, palette: readonly string[], alphaFor?: (i: number) => number): void {
+  /**
+   * 고운 규사 그리기: (선택) 속도 방향 미세 꼬리 → 스프라이트 아틀라스에서 알갱이마다 drawImage.
+   * 아틀라스를 만들 수 없는 환경이면 톤별로 묶은 원 경로로 대신 그린다.
+   */
+  draw(ctx: CanvasRenderingContext2D, opts: GrainDrawOptions = {}): void {
     const n = this.count;
+    if (n === 0) return;
+    if (opts.trails) this.drawTrails(ctx);
+    const m = ctx.getTransform();
+    const atlas = sandAtlas(Math.hypot(m.a, m.b));
+    if (!atlas) {
+      this.drawArcs(ctx, opts.alphaFor);
+      return;
+    }
     const X = this.x;
     const Y = this.y;
     const R = this.r;
     const C = this.color;
-    for (let c = 0; c < palette.length; c++) {
-      ctx.fillStyle = palette[c];
+    const img = atlas.canvas;
+    const cell = atlas.cell;
+    const k = atlas.k;
+    const alphaFor = opts.alphaFor;
+    let curAlpha = 1;
+    for (let i = 0; i < n; i++) {
+      const r = R[i];
+      if (r <= 0.05) continue;
+      if (alphaFor) {
+        const a = alphaFor(i);
+        if (a <= 0) continue;
+        if (a !== curAlpha) {
+          ctx.globalAlpha = a;
+          curAlpha = a;
+        }
+      }
+      const c = C[i];
+      const d = r * k;
+      ctx.drawImage(img, (c & 15) * cell, (c >> 4) * cell, cell, cell, X[i] - d, Y[i] - d, d * 2, d * 2);
+    }
+    if (curAlpha !== 1) ctx.globalAlpha = 1;
+  }
+
+  /** 빠른 알갱이 뒤에 속도 방향으로 짧고 가는 꼬리 (밝기 묶음 3개로 stroke 3회) */
+  private drawTrails(ctx: CanvasRenderingContext2D): void {
+    const n = this.count;
+    const X = this.x;
+    const Y = this.y;
+    const PX = this.px;
+    const PY = this.py;
+    const C = this.color;
+    const dt = this.lastDt;
+    const minD = 200 * dt; // 200 px/s 이상만
+    const min2 = minD * minD;
+    const lenK = 1 / 50 / dt; // 꼬리 길이 = 속도 × 1/50초 (0.05초 간격의 줄기가 가늘게 이어져 보이도록)
+    const maxLen = 10;
+    ctx.lineCap = 'round';
+    // 두 겹으로 그려 끝으로 갈수록 가늘고 옅어지는 모션 블러처럼 보이게 한다 (막대처럼 보이지 않도록).
+    //   겹 0: 머리 쪽 45% — 조금 굵고 진하게 / 겹 1: 전체 길이 — 가늘고 옅게
+    for (let layer = 0; layer < 2; layer++) {
+      const frac = layer === 0 ? 0.45 : 1;
+      ctx.lineWidth = this.trailWidth * (layer === 0 ? 0.9 : 0.55);
+      for (let grp = 0; grp < 3; grp++) {
+        ctx.beginPath();
+        let any = false;
+        for (let i = 0; i < n; i++) {
+          const tone = C[i] & 15;
+          const gIdx = tone < 3 ? 0 : tone < 7 ? 1 : 2;
+          if (gIdx !== grp) continue;
+          const dx = X[i] - PX[i];
+          const dy = Y[i] - PY[i];
+          const d2 = dx * dx + dy * dy;
+          if (d2 < min2) continue;
+          const d = Math.sqrt(d2);
+          const len = Math.min(maxLen, d * lenK) * frac;
+          ctx.moveTo(X[i], Y[i]);
+          ctx.lineTo(X[i] - (dx / d) * len, Y[i] - (dy / d) * len);
+          any = true;
+        }
+        if (any) {
+          ctx.strokeStyle = TRAIL_COLORS[layer][grp];
+          ctx.stroke();
+        }
+      }
+    }
+  }
+
+  /** 대체 경로: 톤별로 원 경로를 묶어 채운다 */
+  private drawArcs(ctx: CanvasRenderingContext2D, alphaFor?: (i: number) => number): void {
+    const n = this.count;
+    for (let t = 0; t < SAND_TONES.length; t++) {
+      ctx.fillStyle = SAND_TONES[t];
       ctx.beginPath();
       let any = false;
       for (let i = 0; i < n; i++) {
-        if (C[i] !== c) continue;
+        if ((this.color[i] & 15) !== t) continue;
         if (alphaFor && alphaFor(i) <= 0) continue;
-        const r = R[i];
+        const r = this.r[i];
         if (r <= 0.05) continue;
-        ctx.moveTo(X[i] + r, Y[i]);
-        ctx.arc(X[i], Y[i], r, 0, TAU);
+        ctx.moveTo(this.x[i] + r, this.y[i]);
+        ctx.arc(this.x[i], this.y[i], r, 0, TAU);
         any = true;
       }
       if (any) ctx.fill();
@@ -623,12 +831,10 @@ export class GrainSystem {
   }
 }
 
-/** 모래 반지름/색 무작위 생성 (자연 규사 4톤, 미세하게 다른 크기) */
+/** 모래 반지름/색 무작위 생성 (고운 규사 10톤 · 모양 변형 · 드문 석영 반짝임, 미세하게 다른 크기) */
 export function randomGrain(scale: number, rMin: number, rMax: number): { r: number; c: number } {
   // 작은 알갱이가 약간 더 많도록 치우친 분포
   const t = Math.random();
   const r = (rMin + (rMax - rMin) * t * (0.55 + 0.45 * t)) * scale;
-  const u = Math.random();
-  const c = u < 0.34 ? 0 : u < 0.62 ? 1 : u < 0.86 ? 2 : 3;
-  return { r, c };
+  return { r, c: pickGrainCode() };
 }

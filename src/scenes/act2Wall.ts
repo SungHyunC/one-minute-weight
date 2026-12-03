@@ -3,11 +3,15 @@
 // 실제로 블록 윗면에 쌓여 막힌다. 블록을 잡아 끌면(소프트 마우스 조인트) 위에 얹힌 모래의
 // 하중이 충격량으로 전달되어 처지고 기울며, 던지면 선속도·각속도 관성으로 날아간다.
 // 블록이 빠지면 막혀 있던 모래가 와르르 쏟아져 목을 통과한다.
+// 1막에서 손으로 더한 모래(한 줌)는 이 막의 투입구로 이어져 같은 깔때기 위에 함께 쌓인다 (carry-in).
+// 목 유량(FLOW)은 0.5초 슬라이딩 윈도우(스텝 단위 칸 60개)로 센다 — 첫 알이 지나는 즉시 0에서 바뀐다.
+// 모래는 1막과 같은 고운 규사(같은 반지름·같은 밀도)이고, 블록을 치우는 순간 윗면에서 미세 먼지가 흩날린다.
 
 import { COLORS, FONT_MONO, FONT_SANS, GRAIN_R_MAX, GRAIN_R_MIN, grainScaleFor } from '../core/config';
 import { Scene, perf, type PointerInfo } from '../core/scene';
 import { rand, TAU } from '../core/util';
 import { arrow, DEBUG_ACCENT, DEBUG_FAINT, DEBUG_INK, drawSegments, hud, label } from '../physics/debugDraw';
+import { DustLayer } from '../physics/dust';
 import { GrainSystem, randomGrain } from '../physics/grains';
 import { RigidBox } from '../physics/rigidBody';
 import { makeSegment, type Segment } from '../physics/segment';
@@ -41,6 +45,9 @@ interface Notice {
 }
 
 const TILTS = [0.034, -0.046, 0.028, -0.038, 0.042];
+/** 유량 측정 창: 0.5초 = 고정 스텝(1/120초) 60칸 */
+const FLOW_WINDOW = 0.5;
+const FLOW_BINS = 60;
 
 export class Act2Wall extends Scene {
   readonly sys: GrainSystem;
@@ -58,10 +65,23 @@ export class Act2Wall extends Scene {
   private tipY = 24;
   private sourceY = 12;
   private emitAcc = 0;
-  private readonly emitRate = 38;
-  private flowCount = 0;
+  /** 투입구 공급량 (grains/s) — 고운 모래 기준 (예전 굵은 모래 38알/s 와 같은 부피 흐름) */
+  private readonly emitRate = 95;
+  /** 스텝마다 목을 지난 알 수 (원형 버퍼) → 최근 0.5초 합 / 0.5 = grains/s */
+  private readonly flowBins = new Uint16Array(FLOW_BINS);
+  private flowBin = 0;
+  private flowSum = 0;
   private flowRate = 0;
-  private flowTimer = 0;
+  /** 지금까지 목을 지나 흘러간 모래 수 */
+  flowed = 0;
+  /** 1막에서 넘어온 모래: 받기로 한 총량 / 이미 투입구로 들여보낸 양 */
+  private carryTarget = 0;
+  private carryIn = 0;
+  private carryAcc = 0;
+  private readonly carryMax: number;
+  private carryShow = 0;
+  /** 블록을 치울 때 흩날리는 미세 먼지 */
+  private readonly dust = new DustLayer(240);
   private initialized = false;
   private lastDt = 1 / 120;
   private dpr = 1;
@@ -73,9 +93,11 @@ export class Act2Wall extends Scene {
   constructor(mobile: boolean) {
     super();
     this.mobile = mobile;
-    this.cap = mobile ? 430 : 680;
-    this.prefillCount = mobile ? 250 : 380;
-    this.sys = new GrainSystem({ capacity: this.cap + 40, iterations: 3 });
+    // 고운 모래 기준 알 수 (1막과 같은 반지름 → 같은 부피를 채우려면 알 수가 늘어난다)
+    this.cap = mobile ? 950 : 1500;
+    this.prefillCount = mobile ? 620 : 1000;
+    this.carryMax = mobile ? 240 : 400;
+    this.sys = new GrainSystem({ capacity: this.cap + this.carryMax + 60, iterations: 3, maxSpeed: 600 });
     this.sys.constraintHook = this.boxConstraint;
   }
 
@@ -84,6 +106,25 @@ export class Act2Wall extends Scene {
     let n = 0;
     for (const nt of this.notices) if (nt.box.state === 'lodged' || nt.box.state === 'held') n++;
     return n;
+  }
+
+  /** 현재 목 유량 (grains/s, 최근 0.5초 평균) */
+  flowPerSecond(): number {
+    return this.flowRate;
+  }
+
+  /** 1막에서 손으로 더한 모래 누계 → 아직 받지 않은 만큼 투입구로 들여보낸다 */
+  setCarry(total: number): void {
+    const t = Math.min(this.carryMax, Math.max(0, Math.floor(total)));
+    if (t > this.carryTarget) {
+      this.carryTarget = t;
+      this.sys.wake();
+    }
+  }
+
+  /** 1막에서 넘어와 이 막에 들어온 모래 수 */
+  carried(): number {
+    return this.carryIn;
   }
 
   noticeState(index: number): string {
@@ -99,9 +140,11 @@ export class Act2Wall extends Scene {
   layout(w: number, h: number, first: boolean): void {
     this.w = w;
     this.h = h;
-    if (first) this.scale = grainScaleFor(w, h);
+    // 리사이즈 때도 새 무대 기준으로 다시 정한다 (모래는 아래에서 새 크기로 다시 채움)
+    this.scale = grainScaleFor(w, h);
     this.dpr = Math.min(window.devicePixelRatio || 1, 2);
     const s = this.scale;
+    this.sys.trailWidth = ((GRAIN_R_MIN + GRAIN_R_MAX) / 2) * s * 0.85;
     const mobile = w < 520;
     this.cx = Math.round(w / 2);
     const cx = this.cx;
@@ -228,8 +271,17 @@ export class Act2Wall extends Scene {
     }
     this.held = null;
     this.sys.clear();
+    this.dust.clear();
     this.emitAcc = 0;
+    this.flowBins.fill(0);
+    this.flowBin = 0;
+    this.flowSum = 0;
     this.flowRate = 0;
+    this.flowed = 0;
+    this.carryTarget = 0;
+    this.carryIn = 0;
+    this.carryAcc = 0;
+    this.carryShow = 0;
     if (this.initialized) this.prefill();
     this.onChange?.(this.remaining(), -1);
     this.touch(true);
@@ -251,8 +303,27 @@ export class Act2Wall extends Scene {
     this.lastDt = dt;
     if (!this.initialized) return;
     const s = this.scale;
-    // 1) 상단 투입구에서 모래 공급 (빠져나간 모래는 재활용)
-    if (this.sys.count < this.cap) {
+    // 0) 1막에서 넘어온 모래: 같은 투입구로 조금 더 빠르게 들여보낸다 (그만큼 이 막의 모래도 늘어난다)
+    if (this.carryIn < this.carryTarget && this.sys.count < this.sys.capacity - 8) {
+      this.carryAcc += dt * 180;
+      let guard = 0;
+      while (this.carryAcc >= 1 && this.carryIn < this.carryTarget && guard++ < 4) {
+        const g = randomGrain(s, GRAIN_R_MIN, GRAIN_R_MAX);
+        const x = this.cx + rand(-6, 6);
+        if (!this.sys.isFree(x, this.sourceY, g.r + 0.5, Math.max(0, this.sys.count - 12))) break;
+        this.sys.add(x, this.sourceY, g.r, g.c, rand(-10, 10), 160, dt);
+        this.carryAcc -= 1;
+        this.carryIn++;
+      }
+      if (this.carryAcc > 3) this.carryAcc = 3;
+      this.carryShow = 2.4;
+    } else {
+      this.carryAcc = 0;
+      if (this.carryShow > 0) this.carryShow = Math.max(0, this.carryShow - dt);
+    }
+
+    // 1) 상단 투입구에서 모래 공급 (빠져나간 모래는 재활용) — 1막에서 받은 만큼 총량이 늘어난다
+    if (this.sys.count < this.cap + this.carryIn) {
       this.emitAcc += dt * this.emitRate;
       let guard = 0;
       while (this.emitAcc >= 1 && guard++ < 4) {
@@ -292,10 +363,11 @@ export class Act2Wall extends Scene {
 
     // 5) 무대 밖으로 나간 모래 제거 + 목 통과량 측정
     const sys = this.sys;
+    let passes = 0;
     for (let i = sys.count - 1; i >= 0; i--) {
       const y = sys.y[i];
       const py = sys.py[i];
-      if (py < this.neckY && y >= this.neckY && Math.abs(sys.x[i] - this.cx) < this.neckHalf + 4) this.flowCount++;
+      if (py < this.neckY && y >= this.neckY && Math.abs(sys.x[i] - this.cx) < this.neckHalf + 4) passes++;
       // 벽 꼭대기(둥근 끝)에 올라앉아 잠든 알갱이는 실제처럼 굴러떨어지도록 살짝 민다
       if (y < this.tipY + 1) {
         const off = Math.abs(sys.x[i] - this.cx) - this.tipHalf;
@@ -306,12 +378,13 @@ export class Act2Wall extends Scene {
       }
       if (y > this.h + 20 || sys.x[i] < -30 || sys.x[i] > this.w + 30) sys.remove(i);
     }
-    this.flowTimer += dt;
-    if (this.flowTimer >= 0.5) {
-      this.flowRate = this.flowRate * 0.4 + (this.flowCount / this.flowTimer) * 0.6;
-      this.flowCount = 0;
-      this.flowTimer = 0;
-    }
+    // 0.5초 슬라이딩 윈도우: 가장 오래된 칸을 빼고 이번 스텝 통과 수를 더한다
+    this.flowSum += passes - this.flowBins[this.flowBin];
+    this.flowBins[this.flowBin] = passes;
+    this.flowBin = (this.flowBin + 1) % FLOW_BINS;
+    this.flowRate = this.flowSum / FLOW_WINDOW;
+    this.flowed += passes;
+    this.dust.step(dt);
 
     // 6) 무대를 벗어난 블록 정리
     for (const n of this.notices) {
@@ -432,7 +505,10 @@ export class Act2Wall extends Scene {
     if (!this.initialized) return true;
     if (this.held) return false;
     for (const n of this.notices) if (n.box.state === 'free') return false;
-    return this.sys.count >= this.cap && this.sys.isAsleep();
+    if (this.carryIn < this.carryTarget) return false;
+    if (this.flowSum > 0) return false;
+    if (this.dust.active()) return false;
+    return this.sys.count >= this.cap + this.carryIn && this.sys.isAsleep();
   }
 
   // ---------------------------------------------------------------------------
@@ -511,6 +587,7 @@ export class Act2Wall extends Scene {
 
   private afterRelease(n: Notice): void {
     this.sys.wake();
+    if (!this.reduced) this.puffDust(n);
     if (this.reduced) {
       // 모션 줄이기: 날아가는 과정 없이 사라지고, 모래는 정착된 결과로 바로 보여 준다
       n.box.state = 'gone';
@@ -518,6 +595,25 @@ export class Act2Wall extends Scene {
     }
     this.notify(n.index);
     this.touch(true);
+  }
+
+  /** 치운 블록 윗면(모래가 얹혀 있던 면)에서 미세 먼지가 흩날린다 */
+  private puffDust(n: Notice): void {
+    const b = n.box;
+    const c = b.cos;
+    const s = b.sin;
+    const ly = -b.hh - 1.5;
+    for (let k = 0; k < 44; k++) {
+      const lx = rand(-0.92, 0.92) * b.hw;
+      const x = b.x + lx * c - ly * s;
+      const y = b.y + lx * s + ly * c;
+      this.dust.spawn(x, y, b.vx * 0.16 + rand(-80, 80), Math.min(0, b.vy * 0.1) - rand(30, 130));
+    }
+  }
+
+  setReduced(on: boolean): void {
+    super.setReduced(on);
+    if (on) this.dust.clear();
   }
 
   private notify(index: number): void {
@@ -649,7 +745,8 @@ export class Act2Wall extends Scene {
     ctx.lineTo(this.cx + 46, 6);
     ctx.stroke();
 
-    this.sys.draw(ctx, COLORS.sand);
+    // 고운 모래 (쏟아지는 줄기에는 속도 방향 미세 꼬리)
+    this.sys.draw(ctx, { trails: !this.reduced });
 
     for (const n of this.notices) if (n.box.state === 'lodged') this.drawNotice(ctx, n, false);
 
@@ -687,13 +784,20 @@ export class Act2Wall extends Scene {
     for (const n of this.notices) {
       if (n.box.state === 'held' || n.box.state === 'free') this.drawNotice(ctx, n, true);
     }
+    this.dust.draw(ctx);
 
-    // 흐름 계측
+    // 흐름 계측 (최근 0.5초 평균)
     ctx.font = `500 10px ${FONT_MONO}`;
     ctx.fillStyle = COLORS.muted;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     ctx.fillText(`FLOW ${Math.round(this.flowRate)} grains/s`, this.cx + this.neckHalf + 12, this.neckY + 8);
+    // 1막에서 넘어온 모래 표시 (투입구 옆)
+    if (this.carryIn > 0 && this.carryShow > 0) {
+      ctx.globalAlpha = Math.min(1, this.carryShow / 0.8);
+      ctx.fillText(`+${this.carryIn} GRAINS FROM 01`, this.cx + 14, this.sourceY + 6);
+      ctx.globalAlpha = 1;
+    }
 
     if (this.debug) this.drawDebug(ctx);
   }
@@ -749,7 +853,7 @@ export class Act2Wall extends Scene {
     const held = this.held?.box;
     hud(ctx, [
       `ACT 02 · OBB RIGID BODY + GRAINS`,
-      `grains   ${this.sys.count} · contacts ${this.sys.contacts}`,
+      `grains   ${this.sys.count} · contacts ${this.sys.contacts} · dust ${this.dust.count}`,
       `blocks   ${this.remaining()} lodged/held · ${this.notices.filter((n) => n.box.state === 'gone').length} cleared`,
       held
         ? `held     θ ${(held.angle * 57.3).toFixed(1)}° · load ${this.held?.contacts ?? 0} contacts`

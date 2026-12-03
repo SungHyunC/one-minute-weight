@@ -172,10 +172,31 @@ kbd {
   color: var(--ink);
 }
 
+.act-nav {
+  display: flex;
+  align-items: center;
+}
+
 .act-nav ol {
   display: flex;
   align-items: center;
   gap: 4px;
+}
+
+/* 현재 막 번호 (모바일에서만 보임: 01 / 05) */
+.act-count {
+  display: none;
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1;
+  letter-spacing: 0.02em;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.act-count b {
+  font-weight: 600;
+  color: var(--ink);
 }
 
 .act-nav a {
@@ -297,9 +318,21 @@ kbd {
 
 .act-2 {
   grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+  grid-template-rows: auto auto 1fr;
   grid-template-areas:
     'stage copy'
+    'stage status'
     'stage panel';
+}
+
+/* 2막 상태(막힌 방해 수·해제 문구): 데스크톱은 글 옆, 모바일은 깔때기 무대 바로 아래 */
+.act-status {
+  grid-area: status;
+  align-self: start;
+  max-width: 34rem;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
 
 .act-copy {
@@ -346,6 +379,11 @@ h1.headline {
   color: var(--muted);
   max-width: 30em;
   text-wrap: pretty;
+}
+
+.lead .context {
+  color: var(--ink);
+  font-weight: 600;
 }
 
 .hint,
@@ -964,6 +1002,124 @@ h1.headline {
   font-size: 14px;
 }
 
+/* ------------------------------------------------------------------ 막 사이 연속 모래 브리지 */
+
+.bridge {
+  --flow-dur: 1.8s;
+  position: relative;
+  max-width: var(--maxw);
+  height: clamp(84px, 13vh, 132px);
+  margin: 0 auto;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.bridge-line {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  margin-left: -0.5px;
+  background: repeating-linear-gradient(to bottom, var(--line-strong) 0 3px, transparent 3px 8px);
+}
+
+/* 고운 모래 한 알 = 브리지 높이만큼의 투명 기둥 맨 위 점(3px). 기둥을 자기 높이(100%)만큼 내려 위→아래로 떨어진다.
+   여섯 알이 1/6 주기씩 엇갈려 가는 줄기를 이루고, 색은 캔버스와 같은 규사 톤을 쓴다. */
+.bridge-grain {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  width: 3px;
+  height: 100%;
+  margin-left: -1.5px;
+  opacity: 0;
+  will-change: transform, opacity;
+}
+
+.bridge-grain::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 3px;
+  height: 3px;
+  border-radius: 45% 55% 50% 50%;
+  background: #cfaa77;
+}
+
+.bridge-grain:nth-child(3)::before {
+  background: #e4d2b0;
+}
+
+.bridge-grain:nth-child(4)::before {
+  background: #bc8b50;
+}
+
+.bridge-grain:nth-child(5)::before {
+  background: #d9bf93;
+}
+
+.bridge-grain:nth-child(6)::before {
+  background: #ae7c43;
+}
+
+.bridge-grain:nth-child(7)::before {
+  background: #c79b62;
+}
+
+.bridge[data-state='flow'] .bridge-grain {
+  animation: bridge-fall var(--flow-dur) linear infinite;
+  animation-delay: calc(var(--flow-dur) * var(--i) * -0.1667);
+}
+
+/* 막힘: 고운 모래가 꼬리표 위에 멈춰 작게 쌓여 있다 */
+.bridge[data-state='blocked'] .bridge-grain {
+  opacity: 1;
+  transform: translate(calc((var(--i) - 2.5) * 1.6px), calc(50% - 20px - var(--i) * 2.6px));
+}
+
+.bridge[data-state='idle'] .bridge-grain {
+  display: none;
+}
+
+@keyframes bridge-fall {
+  0% {
+    transform: translateY(-6px);
+    opacity: 0;
+  }
+  12% {
+    opacity: 1;
+  }
+  86% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(100%);
+    opacity: 0;
+  }
+}
+
+.bridge-tag {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  max-width: calc(100% - 2 * var(--gutter));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 4px 11px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--paper);
+  font-size: 12px;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.005em;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
 /* ------------------------------------------------------------------ 반응형 */
 
 @media (max-width: 1180px) {
@@ -988,6 +1144,70 @@ h1.headline {
     row-gap: 22px;
     align-content: start;
     padding-top: calc(var(--topbar-h) + 28px);
+  }
+
+  /* 2막: 남은 방해 수와 해제 문구가 깔때기 무대 바로 아래에 붙는다 */
+  .act-2 {
+    grid-template-areas:
+      'copy'
+      'stage'
+      'status'
+      'panel';
+  }
+
+  .act-status {
+    max-width: none;
+    flex-direction: row;
+    align-items: center;
+    gap: 14px;
+    margin-top: -12px;
+    padding: 10px 2px 12px;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .act-status .status {
+    flex: none;
+  }
+
+  .act-status .status-text {
+    min-height: 0;
+    font-size: 15px;
+    line-height: 1.5;
+  }
+
+  /* 4막: 진입 시 모래시계 + 타이머 + 시작 버튼 + 배속이 한 화면에 들어오도록 촘촘하게 */
+  .act-4 {
+    row-gap: 14px;
+    padding-top: calc(var(--topbar-h) + 18px);
+  }
+
+  .act-4 .eyebrow {
+    margin-bottom: 8px;
+  }
+
+  .act-4 .headline {
+    margin-bottom: 10px;
+  }
+
+  .act-4 .lead {
+    font-size: 15px;
+    line-height: 1.6;
+  }
+
+  .act-4 .act-panel {
+    gap: 12px;
+  }
+
+  .act-4 .clock {
+    font-size: 42px;
+  }
+
+  .act-4 .phrase {
+    min-height: 1.5em;
+  }
+
+  .act-4 .control-group {
+    gap: 6px;
   }
 
   .act-2,
@@ -1026,7 +1246,7 @@ h1.headline {
   }
 
   .stage-4 {
-    height: clamp(340px, 47svh, 410px);
+    height: clamp(270px, 36svh, 330px);
   }
 
   .act-1 {
@@ -1056,16 +1276,35 @@ h1.headline {
     gap: 10px;
   }
 
+  /* 좁은 상단 바: 이름 대신 현재 막 번호(01 / 05)가 왼쪽 자리를 맡는다 (이름은 1막 제목에 그대로) */
   .brand {
-    font-size: 12.5px;
+    display: none;
+  }
+
+  .util-more {
+    display: none;
+  }
+
+  /* 모바일 막 표시: 현재 번호(01 / 05)를 또렷하게 + 막대마다 상단 바 높이만큼의 터치 영역 */
+  .act-nav {
+    gap: 4px;
+  }
+
+  .act-count {
+    display: block;
+    font-size: 11.5px;
   }
 
   .act-nav ol {
-    gap: 2px;
+    gap: 0;
   }
 
   .act-nav a {
-    padding: 6px 2px;
+    width: 24px;
+    height: var(--topbar-h);
+    padding: 0;
+    align-items: center;
+    justify-content: center;
   }
 
   .act-nav .act-num {
@@ -1073,11 +1312,11 @@ h1.headline {
   }
 
   .act-nav a::after {
-    width: 9px;
+    width: 10px;
   }
 
   .act-nav a[aria-current='step']::after {
-    width: 16px;
+    width: 18px;
   }
 
   .utils {
@@ -1137,13 +1376,75 @@ h1.headline {
   }
 }
 
-@media (max-width: 380px) {
-  .brand {
+@media (max-width: 360px) {
+  .act-nav a {
+    width: 20px;
+  }
+
+  .act-count {
+    font-size: 10.5px;
+  }
+}
+
+@media (max-width: 340px) {
+  .act-count span {
     display: none;
+  }
+
+  .act-nav a {
+    width: 18px;
+  }
+
+  .util {
+    padding: 0 6px;
+  }
+}
+
+@media (max-width: 860px) {
+  .bridge {
+    height: 76px;
+  }
+
+  .bridge-tag {
+    font-size: 11.5px;
   }
 }
 
 /* ------------------------------------------------------------------ 모션 줄이기 */
+
+/* 브리지: 떨어지는 대신 점선 위에 고정된 모래 점 */
+html[data-motion='reduced'] .bridge-grain {
+  animation: none !important;
+}
+
+html[data-motion='reduced'] .bridge[data-state='flow'] .bridge-grain {
+  opacity: 1;
+}
+
+html[data-motion='reduced'] .bridge[data-state='flow'] .bridge-grain:nth-child(2) {
+  transform: translateY(8%);
+}
+
+html[data-motion='reduced'] .bridge[data-state='flow'] .bridge-grain:nth-child(3) {
+  transform: translateY(22%);
+}
+
+html[data-motion='reduced'] .bridge[data-state='flow'] .bridge-grain:nth-child(4) {
+  transform: translateY(36%);
+}
+
+html[data-motion='reduced'] .bridge[data-state='flow'] .bridge-grain:nth-child(5) {
+  transform: translateY(64%);
+}
+
+html[data-motion='reduced'] .bridge[data-state='flow'] .bridge-grain:nth-child(6) {
+  transform: translateY(78%);
+}
+
+html[data-motion='reduced'] .bridge[data-state='flow'] .bridge-grain:nth-child(7) {
+  transform: translateY(90%);
+}
+
 
 html[data-motion='reduced'] *,
 html[data-motion='reduced'] *::before,

@@ -6,6 +6,8 @@ export function initActIndicator(): () => number {
   const topbar = $('#topbar');
   const links = Array.from(document.querySelectorAll<HTMLAnchorElement>('.act-nav a[data-act]'));
   const sections = Array.from(document.querySelectorAll<HTMLElement>('main > section.act'));
+  // 모바일 상단 바의 현재 막 번호 (01 / 05)
+  const countNow = document.getElementById('act-count-now');
   let current = 1;
   let ticking = false;
 
@@ -25,6 +27,7 @@ export function initActIndicator(): () => number {
         if (Number(a.dataset.act) === active) a.setAttribute('aria-current', 'step');
         else a.removeAttribute('aria-current');
       }
+      if (countNow) countNow.textContent = String(active).padStart(2, '0');
     }
     topbar.classList.toggle('is-scrolled', window.scrollY > 8);
   };
