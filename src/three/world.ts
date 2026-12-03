@@ -454,7 +454,12 @@ export class World3D {
     if (!this.supported || this.contextLost) return;
     this.layoutSlots();
     for (const s of this.slots) {
-      if (s.view.visible) s.view.sync(this.elapsed, 1 / 60, this.smoothPtrX, this.smoothPtrY);
+      if (s.view.visible) {
+        s.view.sync(this.elapsed, 1 / 60, this.smoothPtrX, this.smoothPtrY);
+        if (this.camera && s.view.enforceSlotBounds) {
+          s.view.enforceSlotBounds(this.camera, this.width, this.height, s.rect);
+        }
+      }
     }
     this.composer?.render();
     if (this.debug) this.renderDebugOverlay();
@@ -555,6 +560,9 @@ export class World3D {
     for (const s of this.slots) {
       if (s.view.visible) {
         s.view.sync(this.reduced ? 0 : this.elapsed, frameDt, this.smoothPtrX, this.smoothPtrY);
+        if (this.camera && s.view.enforceSlotBounds) {
+          s.view.enforceSlotBounds(this.camera, this.width, this.height, s.rect);
+        }
       }
     }
 

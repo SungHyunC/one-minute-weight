@@ -55,6 +55,10 @@ interface Notice3D {
   frontMat: THREE.MeshPhysicalMaterial;
   sideMat: THREE.MeshPhysicalMaterial;
   tex: THREE.CanvasTexture;
+  /** 3D 메시 절반 크기 (슬롯 투영 바운딩 박스 8개 코너 정점 검사용) */
+  hw3: number;
+  hh3: number;
+  hd3: number;
   // 3D 던지기 회전·깊이 상태
   zPos: number;
   vz: number;
@@ -85,6 +89,7 @@ export class Act2View implements ActView {
   private readonly dust: SparkleDust3D;
   private readonly rubyLight: THREE.PointLight;
   private readonly dummy = new THREE.Object3D();
+  private readonly cornerVec = new THREE.Vector3();
 
   private readonly cap: number;
   private readonly prefillCount: number;
@@ -314,6 +319,9 @@ export class Act2View implements ActView {
         frontMat,
         sideMat,
         tex,
+        hw3: w3 * 0.5 + 0.03,
+        hh3: h3 * 0.5 + 0.03,
+        hd3: d3 * 0.5 + 0.07,
         zPos: 0.18 + (4 - k) * 0.025,
         vz: 0,
         rotX: 0,
@@ -346,13 +354,22 @@ export class Act2View implements ActView {
     // 맨 위 알림 슬랩(y=110) 위쪽 공간에 금빛 모래가 수북이 막혀 쌓여 있도록 초기 시뮬레이션
     const n = this.prefillCount;
     for (let k = 0; k < n; k++) {
-      const y = TOP_Y + 4 + (k / n) * 24;
-      const hw = Math.max(24, this.funnelHalfAt(y) - 32);
-      const x = CX + rand(-hw * 0.78, hw * 0.78);
+      const y = TOP_Y + 6 + (k / n) * 22;
+      const hw = Math.max(24, this.funnelHalfAt(y) - 36);
+      const x = CX + rand(-hw * 0.74, hw * 0.74);
       const g = randomGrain(1, GRAIN_R_MIN, GRAIN_R_MAX);
       this.sys.add(x, y, g.r, g.c);
     }
     for (let s = 0; s < 140; s++) this.sys.step(1 / 120);
+    // 사전 정착 중 깔때기 바깥으로 튀어나갔거나 목 아래에 잔류한 입자를 정리해 초기 오집계 0 보장
+    for (let i = this.sys.count - 1; i >= 0; i--) {
+      const x = this.sys.x[i];
+      const y = this.sys.y[i];
+      const hw = this.funnelHalfAt(y);
+      if (y < TOP_Y - 10 || y > NECK_Y - 8 || Math.abs(x - CX) > hw - 1) {
+        this.sys.remove(i);
+      }
+    }
     // 모든 알림이 막힌 초기 상태에서 유량 0.0 · 누계 0알 보장
     this.flowBins.fill(0);
     this.flowSum = 0;
@@ -409,14 +426,14 @@ export class Act2View implements ActView {
       nt.fade = 0;
       nt.group.visible = false;
     } else {
-      // 좌측 텍스트 영역을 가로지르지 않도록 우상방·깊이 방향으로 우아하게 퇴장
+      // 슬롯 경계(상단·좌측)를 넘지 않도록 부드러운 우측·깊이(-Z) 퇴장 궤적 부여
       b.state = 'free';
-      b.vx = rand(110, 260);
-      b.vy = rand(-300, -170);
-      b.w = rand(2.8, 5.6);
-      nt.vz = rand(-3.6, -2.0);
-      nt.vrx = rand(-3.8, 3.8);
-      nt.vry = rand(3.2, 5.4);
+      b.vx = rand(90, 210);
+      b.vy = rand(-120, -45);
+      b.w = rand(2.4, 4.8);
+      nt.vz = rand(-4.4, -2.8);
+      nt.vrx = rand(-3.4, 3.4);
+      nt.vry = rand(3.0, 5.0);
     }
     // 치워지는 순간 3D 금빛 먼지 파편 방출
     this.dust.emit(this.pxTo3D(b.x), this.pyTo3D(b.y), nt.zPos + 0.1, 0.6, 0.7, 0.3, 22);
@@ -567,19 +584,24 @@ export class Act2View implements ActView {
         nt.rotY += nt.vry * dt;
         const localX = this.pxTo3D(b.x);
         const localY = this.pyTo3D(b.y);
-        // 3D 무대 슬롯 경계(특히 좌측 카피 영역) 밖으로 넘어가기 전에 부드럽게 페이드아웃·소멸
-        let fadeRate = 1.65;
-        if (localX < -1.55) {
-          b.vx *= Math.pow(0.06, dt);
-          fadeRate = 5.5;
+        // 3D 무대 슬롯 경계(상단·좌측·우측·하단)에 닿기 전 부드럽게 감속·페이드
+        let fadeRate = 1.9;
+        if (localX < -1.35) {
+          b.vx *= Math.pow(0.05, dt);
+          fadeRate = Math.max(fadeRate, 5.5);
+        }
+        if (localY > 1.45) {
+          b.vy = Math.max(b.vy, -40);
+          fadeRate = Math.max(fadeRate, 5.5);
         }
         nt.fade = Math.max(0, nt.fade - dt * fadeRate);
         if (
           nt.fade <= 0.01 ||
-          localX <= -2.35 ||
-          localX >= 2.75 ||
-          Math.abs(localY) >= 2.85 ||
-          b.y > PHYS_H + 140
+          localX <= -2.15 ||
+          localX >= 2.45 ||
+          localY >= 2.25 ||
+          localY <= -2.55 ||
+          b.y > PHYS_H + 120
         ) {
           b.state = 'gone';
           nt.fade = 0;
@@ -587,16 +609,22 @@ export class Act2View implements ActView {
       }
     }
 
-    // 4) 깔때기 목을 통과한 모래 유량(FLOW) 측정 & 하단 배출 제거
+    // 4) 깔때기 목을 실제로 통과한 모래 유량(FLOW) 측정 & 하단·외곽 이탈 입자 정리
     let passedStep = 0;
+    const allLodged = this.remaining() === NOTICES.length;
     for (let i = this.sys.count - 1; i >= 0; i--) {
+      const x = this.sys.x[i];
       const y = this.sys.y[i];
-      if (y > NECK_Y + 6 && this.sys.aux[i] === 0) {
+      const r = this.sys.r[i];
+      // 목 폭 안(|x - CX| <= NECK_HALF + r + 2)을 실제로 통과한 입자만 유량으로 집계
+      if (y > NECK_Y + 6 && Math.abs(x - CX) <= NECK_HALF + r + 2 && this.sys.aux[i] === 0) {
         this.sys.aux[i] = 1;
         passedStep++;
         this.flowed++;
       }
-      if (y > PHYS_H + 34 || Math.abs(this.sys.x[i] - CX) > PHYS_W) {
+      // 깔때기 바깥으로 넘쳐 이탈한 입자 정리
+      const outsideFunnel = allLodged && y > TOP_Y + 8 && Math.abs(x - CX) > this.funnelHalfAt(y) + 8;
+      if (outsideFunnel || y > PHYS_H + 34 || Math.abs(x - CX) > PHYS_W) {
         this.sys.remove(i);
       }
     }
@@ -753,23 +781,82 @@ export class Act2View implements ActView {
     const pulledOut = Math.hypot(b.x - b.home.x, b.y - b.home.y) > 48;
 
     if ((elapsed < 280 && moveDist < 18) || speed > 140 || pulledOut) {
-      // 좌측 텍스트 침범을 막기 위해 좌향 과속도를 제한하고 깊이(-Z) 퇴장을 섞는다
-      b.vx = clamp(b.vx, -160, 420);
-      if (speed < 240) {
-        b.vx = rand(110, 260);
-        b.vy = Math.min(b.vy, -170);
-        b.w = rand(2.8, 5.6);
+      // 좌측·상단 슬롯 경계 침범을 막기 위해 과속도를 완화하고 깊이(-Z) 퇴장을 섞는다
+      b.vx = clamp(b.vx, -130, 320);
+      b.vy = clamp(b.vy, -150, 220);
+      if (speed < 220) {
+        b.vx = rand(90, 210);
+        b.vy = clamp(Math.min(b.vy, -95), -140, -50);
+        b.w = rand(2.4, 4.8);
       }
       b.state = 'free';
-      nt.vz = rand(-3.6, -2.0);
-      nt.vrx = rand(-3.8, 3.8);
-      nt.vry = rand(3.0, 5.4);
+      nt.vz = rand(-4.4, -2.8);
+      nt.vrx = rand(-3.4, 3.4);
+      nt.vry = rand(3.0, 5.0);
       this.dust.emit(this.pxTo3D(b.x), this.pyTo3D(b.y), nt.zPos + 0.1, 0.6, 0.7, 0.3, 20);
       this.onChange?.(this.remaining(), nt.index);
     } else {
       this.restoreHeld(nt);
     }
     this.sys.wake();
+  }
+
+  /**
+   * 렌더링 직전 자유 비행 슬랩의 8개 3D 코너 정점을 실제 화면 좌표로 투영해
+   * 어떤 정점도 #stage-2 슬롯 사각형(특히 상단 rect.top · 좌측 rect.left)을 1px도 넘지 않도록
+   * 경계 도달 전에 부드럽게 페이드아웃·소멸시킨다.
+   */
+  enforceSlotBounds(camera: THREE.PerspectiveCamera, width: number, height: number, rect: DOMRect): void {
+    let anyFree = false;
+    for (const nt of this.notices) {
+      if (nt.box.state === 'free' && nt.group.visible) {
+        anyFree = true;
+        break;
+      }
+    }
+    if (!anyFree) return;
+
+    this.root.updateMatrixWorld(true);
+    const v = this.cornerVec;
+    const hardPad = 4; // 슬롯 안쪽 안전 마진 (px)
+    const fadeBand = 58; // 경계 접근 시 부드러운 페이드 구간 (px)
+
+    for (const nt of this.notices) {
+      if (nt.box.state !== 'free' || !nt.group.visible) continue;
+      const mat = nt.group.matrixWorld;
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+
+      for (const sx of [-1, 1]) {
+        for (const sy of [-1, 1]) {
+          for (const sz of [-1, 1]) {
+            v.set(sx * nt.hw3, sy * nt.hh3, sz * nt.hd3).applyMatrix4(mat).project(camera);
+            const px = (v.x * 0.5 + 0.5) * width;
+            const py = (-v.y * 0.5 + 0.5) * height;
+            if (px < minX) minX = px;
+            if (px > maxX) maxX = px;
+            if (py < minY) minY = py;
+            if (py > maxY) maxY = py;
+          }
+        }
+      }
+
+      const margin = Math.min(minY - rect.top, minX - rect.left, rect.right - maxX, rect.bottom - maxY);
+      if (margin <= hardPad) {
+        nt.box.state = 'gone';
+        nt.fade = 0;
+        nt.frontMat.opacity = 0;
+        nt.sideMat.opacity = 0;
+        nt.group.visible = false;
+      } else if (margin < hardPad + fadeBand) {
+        const edgeFade = clamp((margin - hardPad) / fadeBand, 0, 1);
+        const eff = Math.min(nt.fade, edgeFade);
+        nt.frontMat.opacity = 0.97 * eff;
+        nt.sideMat.opacity = 0.84 * eff;
+      }
+    }
   }
 
   /** pointercancel 시 슬랩을 던지거나 삭제하지 않고 제자리로 안전 복귀시킨다 */

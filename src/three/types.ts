@@ -41,6 +41,8 @@ export interface ActView {
   step(dt: number): void;
   /** 프레임 단위 3D 메시·셰이더·인스턴스 동기화 */
   sync(elapsed: number, frameDt: number, pointerNdcX: number, pointerNdcY: number): void;
+  /** 렌더링 직전 실제 3D 메시 정점이 DOM 슬롯 경계를 벗어나지 않도록 검사·페이드 (선택) */
+  enforceSlotBounds?(camera: THREE.PerspectiveCamera, width: number, height: number, rect: DOMRect): void;
   /** 소리용 현재 모래 활동량 (0..1) */
   activity(): number;
   /** 물리 보기 디버그 HUD 그리기 */

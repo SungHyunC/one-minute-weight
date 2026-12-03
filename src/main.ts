@@ -94,26 +94,37 @@ if (world.supported && world.mats) {
   act3 = f3;
   act4 = f4;
 
-  // 폴백 무대 키보드/클릭 접근성 연결
+  // 폴백 무대 키보드·직접 클릭 접근성 연결 (4막 안내문 "모래시계를 직접 눌러 시작" 포함)
+  $('#stage-1').addEventListener('click', () => {
+    act1.addHandful();
+    renderNow();
+  });
   $('#stage-1').addEventListener('keydown', (e: KeyboardEvent) => {
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
       e.stopPropagation();
       act1.addHandful();
+      renderNow();
     }
+  });
+  $('#stage-2').addEventListener('click', () => {
+    if (act2.clearOne()) renderNow();
   });
   $('#stage-2').addEventListener('keydown', (e: KeyboardEvent) => {
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
       e.stopPropagation();
-      act2.clearOne();
+      if (act2.clearOne()) renderNow();
     }
+  });
+  $('#stage-4').addEventListener('click', () => {
+    if (act4.flip()) renderNow();
   });
   $('#stage-4').addEventListener('keydown', (e: KeyboardEvent) => {
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
       e.stopPropagation();
-      act4.flip();
+      if (act4.flip()) renderNow();
     }
   });
 }
