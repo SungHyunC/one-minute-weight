@@ -150,6 +150,9 @@ function applyReduced(on: boolean): void {
     fallbackEngine.reduced = on;
     fallbackEngine.renderOnce();
   }
+  if (on && a2Unblocked && !a2RevealShown) {
+    revealAct2Flow(true);
+  }
 }
 
 const setMotionToggle = bindToggle('toggle-motion', {
@@ -237,13 +240,49 @@ function updateAct1(): void {
 // ---------------------------------------------------------------------------
 // 2막: 깔때기 목 + 5장 무광 종이 띠 (마지막 띠가 빠진 뒤 모래가 먼저 쏟아지고 문구 등장)
 // ---------------------------------------------------------------------------
+const stage2El = $('#stage-2');
 const a2Clear = $('#a2-clear') as HTMLButtonElement;
 const a2Reveal = $('#a2-reveal');
 const fbA2 = $('#fb-a2');
 
-let a2UnblockedAt = -1;
+const ACT2_FLOW_MSG = '비로소 시간이 흐릅니다.';
+const ACT2_REVEAL_MIN_GRAINS = 12;
+
+let a2Unblocked = false;
 let a2FlowAtUnblock = 0;
 let a2RevealShown = false;
+
+function syncAct2StageA11y(remaining: number): void {
+  if (remaining > 0) {
+    stage2El.setAttribute(
+      'aria-label',
+      `투명 유리 깔때기 목에 종이 띠 ${remaining}장이 끼어 있습니다. 띠를 잡아 빼거나 Enter 또는 Space로 하나씩 뺍니다.`,
+    );
+  } else {
+    stage2El.setAttribute('aria-label', '투명 유리 깔때기 목의 종이 띠가 모두 빠졌습니다.');
+  }
+}
+
+function hideAct2Reveal(): void {
+  a2Unblocked = false;
+  a2RevealShown = false;
+  a2Reveal.dataset.visible = 'false';
+  a2Reveal.setAttribute('aria-hidden', 'true');
+  a2Reveal.textContent = '';
+  stage2El.removeAttribute('aria-describedby');
+}
+
+function revealAct2Flow(shouldAnnounce: boolean): void {
+  if (a2RevealShown) return;
+  a2RevealShown = true;
+  a2Reveal.textContent = ACT2_FLOW_MSG;
+  a2Reveal.removeAttribute('aria-hidden');
+  a2Reveal.dataset.visible = 'true';
+  stage2El.setAttribute('aria-describedby', 'a2-reveal');
+  if (shouldAnnounce) {
+    announce(ACT2_FLOW_MSG);
+  }
+}
 
 a2Clear.addEventListener('click', () => {
   act2.clearOne();
@@ -271,44 +310,50 @@ let lastRemaining = 5;
 act2.onChange = (remaining, clearedIndex) => {
   appState.clearedDistractions = NOTICES.length - remaining;
   a2Clear.disabled = remaining === 0;
+  syncAct2StageA11y(remaining);
   setText(fbA2, remaining === 0 ? '모든 종이 띠가 빠져 모래가 흐릅니다' : `끼어 있는 종이 띠 ${remaining}장`);
   updateAct3();
 
+  let revealedImmediately = false;
   if (remaining === 0) {
     if (reduced || !world.supported) {
-      a2RevealShown = true;
-      a2Reveal.dataset.visible = 'true';
-    } else if (a2UnblockedAt < 0) {
-      // 문구가 바뀌기 전에 모래가 먼저 유리 목을 통해 와르르 쏟아지도록 물리 통과를 기다린다
-      a2UnblockedAt = performance.now();
+      a2Unblocked = true;
+      revealAct2Flow(false);
+      revealedImmediately = true;
+    } else if (!a2Unblocked) {
+      // 문구가 바뀌기 전에 모래가 실제로 유리 목을 통과할 때까지 대기 (벽시계 폴백 금지)
+      a2Unblocked = true;
       a2FlowAtUnblock = act2.flowed;
       a2RevealShown = false;
       a2Reveal.dataset.visible = 'false';
+      a2Reveal.setAttribute('aria-hidden', 'true');
+      a2Reveal.textContent = '';
+      stage2El.removeAttribute('aria-describedby');
     }
   } else {
-    a2UnblockedAt = -1;
-    a2RevealShown = false;
-    a2Reveal.dataset.visible = 'false';
+    hideAct2Reveal();
   }
 
   if (clearedIndex >= 0 && remaining < lastRemaining) {
     sandAudio.knock(1);
-    announce(
-      remaining === 0
-        ? `「${NOTICES[clearedIndex].label}」 종이 띠를 빼냈습니다. 비로소 시간이 흐릅니다.`
-        : `「${NOTICES[clearedIndex].label}」 종이 띠를 빼냈습니다. 남은 띠 ${remaining}장.`,
-    );
+    if (remaining === 0) {
+      announce(
+        revealedImmediately
+          ? `「${NOTICES[clearedIndex].label}」 종이 띠를 빼냈습니다. ${ACT2_FLOW_MSG}`
+          : `「${NOTICES[clearedIndex].label}」 종이 띠를 빼냈습니다. 종이 띠가 모두 빠졌습니다.`,
+      );
+    } else {
+      announce(`「${NOTICES[clearedIndex].label}」 종이 띠를 빼냈습니다. 남은 띠 ${remaining}장.`);
+    }
   }
   lastRemaining = remaining;
 };
 
 function checkAct2PourReveal(): void {
-  if (a2RevealShown || a2UnblockedAt < 0) return;
-  const elapsed = performance.now() - a2UnblockedAt;
+  if (a2RevealShown || !a2Unblocked) return;
   const poured = act2.flowed - a2FlowAtUnblock;
-  if ((poured >= 12 && elapsed >= 380) || elapsed >= 850) {
-    a2RevealShown = true;
-    a2Reveal.dataset.visible = 'true';
+  if (poured >= ACT2_REVEAL_MIN_GRAINS) {
+    revealAct2Flow(true);
   }
 }
 
@@ -603,9 +648,8 @@ $('#restart').addEventListener('click', () => {
   act2.reset();
   act3.reset();
   act4.reset();
-  a2UnblockedAt = -1;
-  a2RevealShown = false;
-  a2Reveal.dataset.visible = 'false';
+  hideAct2Reveal();
+  syncAct2StageA11y(NOTICES.length);
   document.querySelectorAll<HTMLInputElement>('input[name="a3-preset"]').forEach((i) => (i.checked = i.value === '47'));
   valueButtons.forEach((b) => b.setAttribute('aria-pressed', 'false'));
   setFastToggle(false);

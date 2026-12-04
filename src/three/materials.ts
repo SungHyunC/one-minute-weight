@@ -236,21 +236,26 @@ export function createBorosilicateEdgeMaterial(): THREE.ShaderMaterial {
         float ndotv = clamp(abs(dot(n, v)), 0.0, 1.0);
 
         // 얇고 칼같은 붕규산 유리 벽 두께 윤곽선
-        float edge = pow(1.0 - ndotv, 3.8);
-        float crispLine = smoothstep(0.62, 0.95, 1.0 - ndotv) * 0.38;
+        float edge = pow(1.0 - ndotv, 4.0);
+        float crispLine = smoothstep(0.66, 0.96, 1.0 - ndotv) * 0.36;
 
-        // 왼쪽 위 45° 자연 사광에서 생기는 선명한 세로 반사 하이라이트 1줄
+        // 왼쪽 위 45° 자연 사광을 따라 유리 곡면 좌측에 가늘게 떨어지는 은은한 유리 반사선 1줄
+        // (둥근 포인트 핫스폿을 배제하고 수평 법선 정렬로 길고 가는 사광 띠 형성)
+        vec2 nHoriz = normalize(vec2(n.x, max(0.05, n.z)) + vec2(1e-4));
+        vec2 streakDir = normalize(vec2(-0.74, 0.67));
+        float streakAlign = max(0.0, dot(nHoriz, streakDir));
+        float frontFacing = smoothstep(0.15, 0.65, n.z);
+        float upperBias = smoothstep(-0.45, 0.55, n.y);
+        float slenderStreak = pow(streakAlign, 48.0) * frontFacing * (0.45 + 0.55 * upperBias) * 0.34;
+
+        // 좌측 사광 쪽 림을 살짝 더 선명하게
         vec3 keyDir = normalize(vec3(-0.68, 0.62, 0.39));
-        vec3 halfVec = normalize(keyDir + v);
-        float spec = pow(max(0.0, dot(n, halfVec)), 128.0) * 0.72;
-
-        // 좌측 사광 쪽 림을 약간 더 또렷하게
         float keySide = clamp(dot(n, keyDir) * 0.5 + 0.5, 0.0, 1.0);
-        float rimAlpha = (edge * 0.34 + crispLine) * (0.52 + 0.48 * keySide);
-        float alpha = clamp(rimAlpha + spec * 0.8, 0.0, 0.78);
+        float rimAlpha = (edge * 0.34 + crispLine) * (0.5 + 0.5 * keySide);
+        float alpha = clamp(rimAlpha + slenderStreak, 0.0, 0.72);
         if (alpha < 0.004) discard;
 
-        vec3 col = mix(uRimColor, uSpecColor, clamp(spec * 1.4, 0.0, 1.0));
+        vec3 col = mix(uRimColor, uSpecColor, clamp(slenderStreak * 2.2, 0.0, 1.0));
         gl_FragColor = vec4(col, alpha);
       }
     `,
@@ -357,19 +362,18 @@ export function createMaterialLibrary(renderer: THREE.WebGLRenderer): MaterialLi
     envMapIntensity: 0.42,
   });
 
-  // 단일 패스 붕규산 유리 (transmission: 0, 발광·후광·뭉개진 원형 스페큘러 없음)
+  // 단일 패스 붕규산 유리 (transmission: 0, 둥근 클리어코트 핫스폿 제거 → glassEdge의 가는 사광선으로 정제)
   const glass = new THREE.MeshPhysicalMaterial({
     color: new THREE.Color('#F5F2EC'),
-    metalness: 0.02,
-    roughness: 0.14,
+    metalness: 0.0,
+    roughness: 0.28,
     transmission: 0,
-    clearcoat: 0.35,
-    clearcoatRoughness: 0.16,
-    reflectivity: 0.72,
+    clearcoat: 0.0,
+    reflectivity: 0.25,
     envMap,
-    envMapIntensity: 0.52,
+    envMapIntensity: 0.28,
     transparent: true,
-    opacity: 0.12,
+    opacity: 0.1,
     depthWrite: false,
   });
 

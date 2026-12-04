@@ -389,7 +389,17 @@ export class Act4View implements ActView {
     if (!this.initialized) this.ensureInit();
     const sys = this.sys;
 
-    if (this.reduced && this.phase === 'running') {
+    // 모션 줄이기(prefers-reduced-motion)에서는 idle·done 시 물리 입자를 100% 정지 고정하고,
+    // running 중에만 단계 전환 방식으로 1,200알을 이동한다.
+    if (this.reduced) {
+      if (this.phase === 'flipping') {
+        this.angle = this.flipFrom + Math.PI;
+        this.normalizeAngle();
+        this.setLocalGravity();
+        this.setPhase('running');
+        return;
+      }
+      if (this.phase !== 'running') return;
       this.elapsed += dt;
       this.sandTime = Math.min(60, this.sandTime + dt * this.speed);
       const target =
@@ -530,11 +540,20 @@ export class Act4View implements ActView {
   sync(_elapsed: number, frameDt: number, pointerNdcX: number, pointerNdcY: number): void {
     if (!this.initialized) this.ensureInit();
 
-    const lerp = Math.min(1, frameDt * 5.5);
-    const baseYaw = this.reduced ? 0 : pointerNdcX * 0.1 + this.targetYaw;
-    const basePitch = this.reduced ? 0.05 : 0.06 + pointerNdcY * 0.05 + this.targetPitch;
-    this.inspectYaw += (baseYaw - this.inspectYaw) * lerp;
-    this.inspectPitch += (basePitch - this.inspectPitch) * lerp;
+    if (this.reduced) {
+      this.inspectYaw = 0;
+      this.inspectPitch = 0.05;
+      this.ox = 0;
+      this.oy = 0;
+      this.ovx = 0;
+      this.ovy = 0;
+    } else {
+      const lerp = Math.min(1, frameDt * 5.5);
+      const baseYaw = pointerNdcX * 0.1 + this.targetYaw;
+      const basePitch = 0.06 + pointerNdcY * 0.05 + this.targetPitch;
+      this.inspectYaw += (baseYaw - this.inspectYaw) * lerp;
+      this.inspectPitch += (basePitch - this.inspectPitch) * lerp;
+    }
 
     const flipArc = this.phase === 'flipping' ? Math.sin(Math.PI * clamp(this.flipT, 0, 1)) : 0;
     const liftY = this.reduced ? 0 : flipArc * 0.12;
