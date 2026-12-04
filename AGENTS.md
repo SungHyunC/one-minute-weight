@@ -16,7 +16,7 @@
    - 앵커 이동(`#act-1` 등)이나 페이지 내 스크롤만 허용.
 2. **저작권 & 라이선스 청정성**:
    - 외부 사진/일러스트/음원 파일 사용 금지. 모든 비주얼과 모래·저울·모래시계·음향(Web Audio API, 기본 음소거)은 **100% 코드로 직접 생성**.
-   - 글꼴은 `Pretendard Variable` (SIL OFL 1.1) CDN(jsDelivr) + 시스템 산세리프 폴백, 숫자/계측용은 `JetBrains Mono` (SIL OFL 1.1) 또는 `tabular-nums` 사용.
+   - 글꼴은 제목용 `Noto Serif KR` (SIL OFL 1.1), 본문·조작용 `Pretendard Variable` (SIL OFL 1.1) + 시스템 폴백, 숫자·계측용 `JetBrains Mono` (SIL OFL 1.1) / `tabular-nums` 사용.
    - 사용하는 모든 라이브러리와 라이선스를 페이지 푸터와 `README.md`에 정확히 명시.
 3. **데이터 프라이버시**:
    - 서버 전송, 쿠키, 외부 트래킹 스크립트 없음. PNG 카드 저장과 모든 상호작용은 100% 브라우저 로컬 처리.
