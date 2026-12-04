@@ -1,7 +1,6 @@
-// 막 사이에서 공유하는 체험 상태 — "공유 상태 파이프라인"
-// 1막(쌓인 모래·손으로 더한 모래) → 2막(투입구 carry-in · 치운 방해 · 흘러간 모래)
-// → 3막(하루의 시간·고른 일) → 4막(맥락 문장·완료 기록) → 보관 카드 요약.
-// 각 막의 캔버스는 따로지만, 앞 막의 결과가 다음 막의 상태와 카드로 이어진다.
+// 막 사이에서 공유하는 체험 상태
+// 1막(쌓인 모래·손으로 더한 모래) → 2막(투입구 carry-in · 빼낸 종이 띠 · 흘러간 모래)
+// → 3막(하루의 시간·고른 일) → 4막(완료 기록) → 표본 카드 요약.
 
 export interface Act3Pick {
   id: string;
@@ -12,10 +11,9 @@ export interface Act3Pick {
 
 export interface MinuteRecord {
   completedAt: Date;
-  stillness: number;
   cleared: number;
   total: number;
-  /** 1분 동안 실제로 쓴 배속 순서 (예: [1], [5], [1, 5]) */
+  /** 1분 동안 실제로 쓴 배속 순서 (기본 [1], 제작 노트 빠른 체험 시 [5] 또는 혼합) */
   speedPath: (1 | 5)[];
   /** 실제로 흐른 시간(초) — 마지막 알이 목을 빠져나갈 때까지 */
   elapsed: number;
@@ -30,11 +28,11 @@ export interface MinuteRecord {
 type Listener = () => void;
 
 class AppState {
-  /** 1막: 지금 받침 위(무대 안)에 있는 모래 수 */
+  /** 1막: 지금 트레이 위에 있는 모래 수 */
   act1Grains = 0;
   /** 1막: 사용자가 손으로 더한 모래 누계 → 2막 투입구로 이어진다 */
   act1Added = 0;
-  /** 2막: 치운 알림 수 */
+  /** 2막: 빼낸 종이 띠 수 */
   clearedDistractions = 0;
   readonly totalDistractions = 5;
   /** 2막: 목을 지나 흘러간 모래 수 */

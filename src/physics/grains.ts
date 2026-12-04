@@ -842,10 +842,19 @@ export class GrainSystem {
   }
 }
 
-/** 모래 반지름/색 무작위 생성 (고운 규사 10톤 · 모양 변형 · 드문 석영 반짝임, 미세하게 다른 크기) */
+/** 모래 반지름/색 무작위 생성 (3가지 입도 small/medium/large + 비발광 천연 규사 10톤) */
 export function randomGrain(scale: number, rMin: number, rMax: number): { r: number; c: number } {
-  // 작은 알갱이가 약간 더 많도록 치우친 분포
-  const t = Math.random();
-  const r = (rMin + (rMax - rMin) * t * (0.55 + 0.45 * t)) * scale;
+  const u = Math.random();
+  const span = rMax - rMin;
+  // 3단계 자연 입도 분포: 미세 규사(52%) · 중간 규사(35%) · 굵은 석영/운모(13%)
+  let norm: number;
+  if (u < 0.52) {
+    norm = 0.04 + Math.random() * 0.24;
+  } else if (u < 0.87) {
+    norm = 0.36 + Math.random() * 0.28;
+  } else {
+    norm = 0.72 + Math.random() * 0.28;
+  }
+  const r = (rMin + span * norm) * scale;
   return { r, c: pickGrainCode() };
 }

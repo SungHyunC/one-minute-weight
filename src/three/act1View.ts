@@ -1,6 +1,7 @@
-// 1막 3D 뷰 · 낙하와 쌓임 — "딱 1분만 보려 했다."
-// 공중에 떠 있는 브러시드 황동 미세 슬릿 노즐에서 초당 20알(0.05초/알, 1분 = 1,200알)씩
-// 3D 석영 금빛 규사가 볼류메트릭 빛기둥 속으로 떨어져 흑요석·황동 좌대 위에 실제 안식각의 3D 원뿔 언덕을 쌓는다.
+// 1막 3D 뷰 · 수장고 석재 표본 트레이 — "딱 1분만 보려 했다."
+// 산화 황동 미세 슬릿 노즐에서 초당 20알(0.05초/알, 1분 = 1,200알)씩 비발광 천연 규사 모래가 떨어져
+// 테두리 없는 얕은 무광 현무암 석재 트레이(#2B2824) 위에 실제 안식각의 둔덕을 이룬다.
+// 마우스/손가락으로 모래를 쓸면 입자가 날아가는 대신 모래 표면에 실제 홈(trough)과 낮은 둔덕(ridge)이 남는다.
 
 import * as THREE from 'three';
 import {
@@ -11,25 +12,24 @@ import {
   GRAINS_PER_MINUTE,
   SECONDS_PER_GRAIN,
 } from '../core/config';
-import { clamp, rand, TAU } from '../core/util';
+import { clamp, rand } from '../core/util';
 import { GrainSystem, randomGrain } from '../physics/grains';
 import { makeSegment, type Segment } from '../physics/segment';
-import { createCausticDisc, createLightBeamMesh, SparkleDust3D } from './atmosphere';
-import type { MaterialLibrary } from './materials';
+import { createContactShadow, type MaterialLibrary } from './materials';
 import { createSandInstancedMesh, writeSandInstance } from './sandMesh';
 import type { ActPointerEvent, ActView, DebugContext } from './types';
 
 // 정규 물리 공간 (px 단위) → 3D 로컬 좌표 변환
-const PHYS_W = 540;
-const PHYS_H = 440;
+const PHYS_W = 560;
+const PHYS_H = 420;
 const CX = PHYS_W / 2;
 const CY = PHYS_H / 2;
-const PX_TO_3D = 0.0112; // 540px ≈ 6.05 3D units
+const PX_TO_3D = 0.0112;
 
-const SLIT_Y = 44;
-const TRAY_Y = 382;
-const TRAY_HALF = 216;
-const LIP_H = 14;
+const SLIT_Y = 38;
+const TRAY_Y = 368;
+const TRAY_HALF = 232;
+const LIP_H = 16;
 
 interface Handful {
   x: number;
@@ -40,8 +40,8 @@ interface Handful {
 export class Act1View implements ActView {
   readonly id = 1;
   readonly root = new THREE.Group();
-  readonly boundsW = 5.65;
-  readonly boundsH = 5.35;
+  readonly boundsW = 6.0;
+  readonly boundsH = 4.9;
   visible = true;
   reduced = false;
 
@@ -50,10 +50,8 @@ export class Act1View implements ActView {
   private readonly mats: MaterialLibrary;
   private readonly rig = new THREE.Group();
   private readonly instanced: THREE.InstancedMesh;
-  private readonly dust: SparkleDust3D;
-  private readonly beamMat: THREE.ShaderMaterial;
-  private readonly causticMat: THREE.ShaderMaterial;
-  private readonly slitGlowMat: THREE.MeshBasicMaterial;
+  private readonly shadowTex: THREE.CanvasTexture;
+  private readonly shadowMat: THREE.MeshBasicMaterial;
 
   private floor!: Segment;
   private lipL!: Segment;
@@ -64,7 +62,7 @@ export class Act1View implements ActView {
   private downPos: { x: number; y: number } | null = null;
   private landing = 0;
   private yaw = 0;
-  private pitch = 0;
+  private pitch = 0.09;
 
   /** 사용자가 손으로 더한 모래 누계 → 2막 투입구로 이어진다 */
   added = 0;
@@ -73,133 +71,103 @@ export class Act1View implements ActView {
     this.mats = mats;
     this.cap = mobile ? 1320 : 1650;
 
-    this.sys = new GrainSystem({ capacity: this.cap, iterations: 3, maxSpeed: 580 });
-    this.sys.massScaling = 0.35;
+    // 건조 규사의 자연스러운 홈(trough)과 낮은 둔덕(ridge) 유지를 위해 마찰을 조금 높게 설정
+    this.sys = new GrainSystem({
+      capacity: this.cap,
+      iterations: 3,
+      friction: 0.48,
+      staticFriction: 0.68,
+      maxSpeed: 520,
+    });
+    this.sys.massScaling = 0.36;
 
-    // 정적 경계 (받침대 윗면 + 양쪽 턱)
+    // 정적 경계 (얕은 현무암 트레이 바닥 + 좌/우 얕은 턱)
     this.floor = makeSegment(CX - TRAY_HALF, TRAY_Y, CX + TRAY_HALF, TRAY_Y, {
       radius: 1.6,
       oneSided: true,
       depth: 18,
-      tag: 'plinth',
+      tag: 'trayFloor',
     });
-    this.lipL = makeSegment(CX - TRAY_HALF, TRAY_Y, CX - TRAY_HALF, TRAY_Y - LIP_H, { radius: 1.5, tag: 'lip' });
-    this.lipR = makeSegment(CX + TRAY_HALF, TRAY_Y, CX + TRAY_HALF, TRAY_Y - LIP_H, { radius: 1.5, tag: 'lip' });
+    this.lipL = makeSegment(CX - TRAY_HALF, TRAY_Y, CX - TRAY_HALF, TRAY_Y - LIP_H, { radius: 1.6, tag: 'trayLip' });
+    this.lipR = makeSegment(CX + TRAY_HALF, TRAY_Y, CX + TRAY_HALF, TRAY_Y - LIP_H, { radius: 1.6, tag: 'trayLip' });
     this.sys.segments.push(this.floor, this.lipL, this.lipR);
     this.sys.configureGrid(-20, -20, PHYS_W + 20, PHYS_H + 20, GRAIN_R_MAX);
 
     this.root.add(this.rig);
 
-    // 1) 상단 브러시드 황동 미세 슬릿 노즐
+    // 1) 상단 절제된 산화 황동 미세 슬릿 노즐 (발광 0)
     const nozzleY = this.pyTo3D(SLIT_Y);
     const nozzleGroup = new THREE.Group();
-    nozzleGroup.position.set(0, nozzleY + 0.36, 0);
+    nozzleGroup.position.set(0, nozzleY + 0.3, 0);
 
-    const upperBody = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.34, 0.44, 36), mats.brass);
-    upperBody.position.y = 0.24;
+    const upperBody = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.26, 0.34, 32), mats.brass);
+    upperBody.position.y = 0.18;
     nozzleGroup.add(upperBody);
 
-    const collarRing = new THREE.Mesh(new THREE.TorusGeometry(0.41, 0.032, 14, 40), mats.brass);
-    collarRing.rotation.x = Math.PI / 2;
-    collarRing.position.y = 0.14;
-    nozzleGroup.add(collarRing);
+    const collar = new THREE.Mesh(new THREE.TorusGeometry(0.31, 0.022, 12, 36), mats.brassDark);
+    collar.rotation.x = Math.PI / 2;
+    collar.position.y = 0.08;
+    nozzleGroup.add(collar);
 
-    const taperedTip = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.12, 0.32, 36), mats.brassDark);
-    taperedTip.position.y = -0.12;
-    nozzleGroup.add(taperedTip);
+    const tip = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.085, 0.28, 32), mats.brassDark);
+    tip.position.y = -0.12;
+    nozzleGroup.add(tip);
 
-    const tipRim = new THREE.Mesh(new THREE.TorusGeometry(0.125, 0.018, 12, 32), mats.brass);
+    const tipRim = new THREE.Mesh(new THREE.TorusGeometry(0.088, 0.013, 10, 28), mats.brass);
     tipRim.rotation.x = Math.PI / 2;
-    tipRim.position.y = -0.28;
+    tipRim.position.y = -0.26;
     nozzleGroup.add(tipRim);
-
-    this.slitGlowMat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color('#FFE6B5'),
-      transparent: true,
-      opacity: 0.72,
-    });
-    const slitGlow = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.032, 0.08, 20), this.slitGlowMat);
-    slitGlow.position.y = -0.32;
-    nozzleGroup.add(slitGlow);
 
     this.rig.add(nozzleGroup);
 
-    // 2) 화면 상공 끝에서 내려꽂히는 거대 볼류메트릭 황금 빛기둥
+    // 2) 하단 테두리 없는 얕은 무광 현무암 석재 표본 트레이 (#2B2824)
     const tray3DY = this.pyTo3D(TRAY_Y);
-    const beamH = nozzleY - tray3DY + 2.4;
-    const beam = createLightBeamMesh(0.18, 2.32, beamH, '#F6CE88', 0.125);
-    beam.mesh.position.set(0, tray3DY + beamH * 0.5 - 0.08, -0.08);
-    this.beamMat = beam.material;
-    this.rig.add(beam.mesh);
+    const innerW = TRAY_HALF * 2 * PX_TO_3D;
+    const wallT = 0.09;
+    const outerW = innerW + wallT * 2;
+    const trayD = 1.95;
+    const baseH = 0.16;
+    const rimH = LIP_H * PX_TO_3D;
 
-    // 3) 하단 연마된 흑요석 & 황동 천문 눈금 좌대
-    const trayRadius = TRAY_HALF * PX_TO_3D + 0.14;
-    const plinthGroup = new THREE.Group();
-    plinthGroup.position.set(0, tray3DY, 0);
+    const trayGroup = new THREE.Group();
+    trayGroup.position.set(0, tray3DY, 0);
 
-    // 흑요석 메인 디스크
-    const topDisc = new THREE.Mesh(new THREE.CylinderGeometry(trayRadius, trayRadius * 1.04, 0.18, 56), mats.obsidian);
-    topDisc.position.y = -0.1;
-    plinthGroup.add(topDisc);
+    // 석재 슬랩 본체 바닥
+    const slab = new THREE.Mesh(new THREE.BoxGeometry(outerW, baseH, trayD), mats.basalt);
+    slab.position.y = -baseH * 0.5;
+    trayGroup.add(slab);
 
-    // 얇은 황동 상단 테두리 링 + 2개 동심 천문 인레이 링
-    const brassRim = new THREE.Mesh(new THREE.TorusGeometry(trayRadius, 0.028, 12, 64), mats.brass);
-    brassRim.rotation.x = Math.PI / 2;
-    brassRim.position.y = -0.01;
-    plinthGroup.add(brassRim);
+    // 좌·우·후면 얕은 석재 턱 (정면 턱은 아주 낮게 깎아 모래 홈과 둔덕이 온전히 보이도록)
+    const sideWallGeo = new THREE.BoxGeometry(wallT, rimH, trayD);
+    const leftWall = new THREE.Mesh(sideWallGeo, mats.basalt);
+    leftWall.position.set(-outerW * 0.5 + wallT * 0.5, rimH * 0.5, 0);
+    trayGroup.add(leftWall);
 
-    for (const frac of [0.76, 0.48]) {
-      const inlay = new THREE.Mesh(new THREE.TorusGeometry(trayRadius * frac, 0.009, 8, 56), mats.brassDark);
-      inlay.rotation.x = Math.PI / 2;
-      inlay.position.y = -0.004;
-      plinthGroup.add(inlay);
-    }
+    const rightWall = new THREE.Mesh(sideWallGeo, mats.basalt);
+    rightWall.position.set(outerW * 0.5 - wallT * 0.5, rimH * 0.5, 0);
+    trayGroup.add(rightWall);
 
-    // 하부 스텝 브론즈 받침
-    const baseStep = new THREE.Mesh(
-      new THREE.CylinderGeometry(trayRadius * 0.86, trayRadius * 0.96, 0.2, 56),
-      mats.brassDark,
-    );
-    baseStep.position.y = -0.27;
-    plinthGroup.add(baseStep);
+    const backWall = new THREE.Mesh(new THREE.BoxGeometry(innerW, rimH, wallT), mats.basalt);
+    backWall.position.set(0, rimH * 0.5, -trayD * 0.5 + wallT * 0.5);
+    trayGroup.add(backWall);
 
-    // 좌대 황동 천문 눈금 각인 틱 (36개 방사형 틱을 단일 InstancedMesh로 통합 → 드로우콜 1개!)
-    const tickGeo = new THREE.BoxGeometry(0.016, 0.032, 0.072);
-    const tickCount = 36;
-    const ticksMesh = new THREE.InstancedMesh(tickGeo, mats.brass, tickCount);
-    const tmp = new THREE.Object3D();
-    for (let k = 0; k < tickCount; k++) {
-      const a = (k / tickCount) * TAU;
-      const major = k % 6 === 0;
-      const rad = trayRadius - 0.07;
-      tmp.position.set(Math.cos(a) * rad, 0.004, Math.sin(a) * rad);
-      tmp.rotation.set(0, -a + Math.PI / 2, 0);
-      if (major) tmp.scale.set(1.55, 1.45, 1.6);
-      else tmp.scale.set(1, 1, 1);
-      tmp.updateMatrix();
-      ticksMesh.setMatrixAt(k, tmp.matrix);
-    }
-    ticksMesh.instanceMatrix.needsUpdate = true;
-    plinthGroup.add(ticksMesh);
+    const frontWall = new THREE.Mesh(new THREE.BoxGeometry(innerW, rimH * 0.42, wallT * 0.8), mats.basalt);
+    frontWall.position.set(0, rimH * 0.21, trayD * 0.5 - wallT * 0.4);
+    trayGroup.add(frontWall);
 
-    // 좌대 아래 은은한 커스틱 빛무리
-    const caustic = createCausticDisc(trayRadius * 1.38, '#E6B873');
-    caustic.mesh.position.set(0, -0.38, 0);
-    this.causticMat = caustic.material;
-    this.causticMat.uniforms.uIntensity.value = 0.34;
-    plinthGroup.add(caustic.mesh);
+    // 트레이 아래 작업대 접촉 그림자 (석회지 #E8E1D4 위에 단단히 안착)
+    const shadow = createContactShadow(outerW * 0.62, trayD * 0.72, 0.3, true);
+    shadow.mesh.position.set(0.06, -baseH - 0.015, 0.06);
+    this.shadowTex = shadow.texture;
+    this.shadowMat = shadow.material;
+    trayGroup.add(shadow.mesh);
 
-    this.rig.add(plinthGroup);
+    this.rig.add(trayGroup);
 
-    // 4) 3D 석영 금빛 모래 (저폴리 8면체 InstancedMesh + Float32Array 직접 쓰기)
+    // 3) 비발광 천연 건조 규사 InstancedMesh
     this.instanced = createSandInstancedMesh(mats.sand, this.cap);
     this.rig.add(this.instanced);
 
-    // 5) 쓸어낼 때 피어오르는 3D 금빛 먼지 반짝임
-    this.dust = new SparkleDust3D(mobile ? 150 : 260);
-    this.rig.add(this.dust.points);
-
-    // 초기 씨앗 모래 몇 알을 바로 흘려 첫 프레임부터 생동감 부여
     this.prewarmInitial();
   }
 
@@ -212,12 +180,12 @@ export class Act1View implements ActView {
   }
 
   private prewarmInitial(): void {
-    // 첫 진입 시 45알 정도가 이미 쌓이고 떨어지는 중이어서 텅 비어 보이지 않게 한다
-    for (let k = 0; k < 42; k++) {
+    // 첫 프레임부터 무광 석재 트레이 위에 바로 쓸어볼 수 있는 풍성한 건조 규사 둔덕이 놓여 있도록 예열
+    for (let k = 0; k < 160; k++) {
       const g = randomGrain(1, GRAIN_R_MIN, GRAIN_R_MAX);
-      this.sys.add(CX + rand(-18, 18), TRAY_Y - 12 - rand(0, 75), g.r, g.c, rand(-10, 10), rand(20, 60));
+      this.sys.add(CX + rand(-54, 54), TRAY_Y - 10 - rand(0, 88), g.r, g.c, rand(-10, 10), rand(20, 60));
     }
-    for (let s = 0; s < 90; s++) this.sys.step(1 / 120);
+    for (let s = 0; s < 140; s++) this.sys.step(1 / 120);
   }
 
   grainCount(): number {
@@ -229,21 +197,20 @@ export class Act1View implements ActView {
   }
 
   addHandful(x?: number, y?: number): void {
-    const px = clamp(x ?? CX + rand(-50, 50), CX - TRAY_HALF + 28, CX + TRAY_HALF - 28);
-    const py = clamp(y ?? SLIT_Y + 46, SLIT_Y + 24, TRAY_Y - 110);
+    const px = clamp(x ?? CX + rand(-56, 56), CX - TRAY_HALF + 30, CX + TRAY_HALF - 30);
+    const py = clamp(y ?? SLIT_Y + 46, SLIT_Y + 24, TRAY_Y - 105);
     const n = 36;
     if (this.reduced) {
       for (let k = 0; k < n; k++) {
         if (this.sys.count >= this.cap) break;
         const g = randomGrain(1, GRAIN_R_MIN, GRAIN_R_MAX);
-        this.sys.add(px + rand(-24, 24), TRAY_Y - 8 - rand(0, 40), g.r, g.c);
+        this.sys.add(px + rand(-24, 24), TRAY_Y - 8 - rand(0, 42), g.r, g.c);
         this.added++;
       }
       this.sys.relax(18, 1 / 120);
       return;
     }
     this.handfuls.push({ x: px, y: py, left: n });
-    this.dust.emit(this.pxTo3D(px), this.pyTo3D(py), 0.1, 0, 0.25, 0, 8);
     this.sys.wake();
   }
 
@@ -256,7 +223,7 @@ export class Act1View implements ActView {
       while (this.emitAcc >= 1 && this.sys.count < this.cap) {
         this.emitAcc -= 1;
         const g = randomGrain(1, GRAIN_R_MIN, GRAIN_R_MAX);
-        this.sys.add(CX + rand(-2.2, 2.2), SLIT_Y + 2, g.r, g.c, rand(-6, 6), 56, dt);
+        this.sys.add(CX + rand(-2.2, 2.2), SLIT_Y + 2, g.r, g.c, rand(-5, 5), 54, dt);
       }
     }
 
@@ -267,7 +234,7 @@ export class Act1View implements ActView {
       for (let b = 0; b < burst; b++) {
         if (this.sys.count < this.cap) {
           const g = randomGrain(1, GRAIN_R_MIN, GRAIN_R_MAX);
-          this.sys.add(h.x + rand(-18, 18), h.y + rand(-12, 12), g.r, g.c, rand(-30, 30), rand(20, 70), dt);
+          this.sys.add(h.x + rand(-18, 18), h.y + rand(-12, 12), g.r, g.c, rand(-24, 24), rand(20, 68), dt);
           this.added++;
         }
         h.left--;
@@ -275,42 +242,36 @@ export class Act1View implements ActView {
       if (h.left <= 0) this.handfuls.splice(k, 1);
     }
 
-    // 3) 포인터 브러시로 모래 언덕 쓸어내기
-    if (this.pointer.hover && (Math.abs(this.pointer.vx) > 25 || Math.abs(this.pointer.vy) > 25)) {
+    // 3) 모래 쓸기 물리: 공중으로 튀어 오르지 않고 양옆으로 밀려 홈(trough)과 낮은 둔덕(ridge)을 형성
+    const spd = Math.hypot(this.pointer.vx, this.pointer.vy);
+    if (this.pointer.hover && spd > 22) {
       const px = this.pointer.x;
       const py = this.pointer.y;
       const br = 36;
       const br2 = br * br;
-      let brushed = 0;
+      const dirX = this.pointer.vx / Math.max(1, spd);
       for (let i = 0; i < this.sys.count; i++) {
         const dx = this.sys.x[i] - px;
         const dy = this.sys.y[i] - py;
         const d2 = dx * dx + dy * dy;
         if (d2 > br2) continue;
-        const f = 1 - Math.sqrt(d2) / br;
-        const kickX = clamp(this.pointer.vx * 0.28, -280, 280) * f;
-        const kickY = clamp(this.pointer.vy * 0.22 - 80, -240, 120) * f;
-        this.sys.addVelocity(i, kickX * 0.25, kickY * 0.25, dt);
-        brushed++;
+        const dist = Math.sqrt(d2);
+        const f = 1 - dist / br;
+        // 커서 중심에서 좌우로 갈라지며 양쪽에 낮은 둔덕을 쌓는 플라우(plough) 힘
+        const sideSign = Math.abs(dx) > 2 ? Math.sign(dx) : dirX || 1;
+        const ploughX = sideSign * (95 + Math.min(130, spd * 0.16)) * f;
+        const dragX = clamp(this.pointer.vx * 0.14, -120, 120) * f;
+        // 수직 튀어오름은 강하게 억제(낮은 둔덕 형성에만 필요한 미세 상승만 허용)
+        const ridgeLiftY = -clamp(24 + f * 38, 0, 58) * f;
+        this.sys.addVelocity(i, (ploughX + dragX) * 0.24, ridgeLiftY * 0.24, dt);
       }
-      if (brushed > 2 && Math.random() < 0.45) {
-        this.dust.emit(
-          this.pxTo3D(px),
-          this.pyTo3D(py),
-          0.18,
-          clamp(this.pointer.vx * 0.002, -1.2, 1.2),
-          0.35 + Math.random() * 0.4,
-          0.15,
-          Math.min(4, Math.ceil(brushed / 6)),
-        );
-      }
-      this.pointer.vx *= 0.84;
-      this.pointer.vy *= 0.84;
+      this.pointer.vx *= 0.82;
+      this.pointer.vy *= 0.82;
     }
 
     this.sys.step(dt);
 
-    // 좌대 밖으로 넘쳐 떨어진 알갱이 정리
+    // 트레이 밖 이탈 알갱이 정리
     let fell = 0;
     for (let i = this.sys.count - 1; i >= 0; i--) {
       if (this.sys.y[i] > PHYS_H + 30) {
@@ -321,24 +282,16 @@ export class Act1View implements ActView {
     this.landing = clamp(this.landing * 0.94 + (this.sys.movingCount / 180) * 0.1 + fell * 0.02, 0, 1);
   }
 
-  sync(elapsed: number, frameDt: number, pointerNdcX: number, pointerNdcY: number): void {
-    // 미세 3D 시차 호흡
-    const targetYaw = this.reduced ? 0 : pointerNdcX * 0.14;
-    const targetPitch = this.reduced ? 0.06 : 0.07 + pointerNdcY * 0.06;
+  sync(_elapsed: number, frameDt: number, pointerNdcX: number, pointerNdcY: number): void {
+    // 수장고 작업대 위 표본을 살짝 내려다보는 안정적 각도 + 아주 절제된 시차
+    const targetYaw = this.reduced ? 0 : pointerNdcX * 0.08;
+    const targetPitch = this.reduced ? 0.1 : 0.11 + pointerNdcY * 0.04;
     const lerp = Math.min(1, frameDt * 5);
     this.yaw += (targetYaw - this.yaw) * lerp;
     this.pitch += (targetPitch - this.pitch) * lerp;
     this.rig.rotation.set(this.pitch, this.yaw, 0);
 
-    // 셰이더 업데이트 (모션 줄이기 시 장식 조명·슬릿 맥동 시간 고정)
-    const tVisual = this.reduced ? 0 : elapsed;
-    this.beamMat.uniforms.uTime.value = tVisual;
-    this.causticMat.uniforms.uTime.value = tVisual;
-    this.slitGlowMat.opacity = this.reduced ? 0.68 : 0.62 + 0.18 * Math.sin(elapsed * 2.4);
-
-    if (!this.reduced) this.dust.step(frameDt);
-
-    // InstancedMesh 3D 원뿔 볼륨 모래 동기화 (Float32Array 직접 기록 — GC 0회)
+    // 비발광 건조 규사 InstancedMesh 동기화 (Float32Array 직접 쓰기)
     const n = this.sys.count;
     const X = this.sys.x;
     const Y = this.sys.y;
@@ -358,14 +311,11 @@ export class Act1View implements ActView {
       const wy = -(yi - CY) * PX_TO_3D;
       const heightFromTray = Math.max(0, TRAY_Y - yi);
       const dx = xi - CX;
-      const inStream = heightFromTray > 130 && Math.abs(dx) < 26;
-      const radialAvail = Math.sqrt(Math.max(0, TRAY_HALF * TRAY_HALF - dx * dx));
-      const moundDepth = inStream
-        ? 0.07
-        : Math.min(radialAvail * PX_TO_3D * 0.42, 0.85) * clamp(1 - heightFromTray / 220, 0.22, 1);
+      const inStream = heightFromTray > 125 && Math.abs(dx) < 24;
+      const moundDepth = inStream ? 0.06 : 0.72 * clamp(1 - heightFromTray / 210, 0.24, 1);
       const wz = ZS[i] * moundDepth;
 
-      const s = R[i] * PX_TO_3D * 1.48;
+      const s = R[i] * PX_TO_3D * 1.46;
       const tone = C[i] & 15;
       writeSandInstance(
         matArr,
@@ -375,8 +325,8 @@ export class Act1View implements ActView {
         wy,
         wz,
         s * 1.08,
-        s * 0.96,
-        s * 1.05,
+        s * 0.94,
+        s * 1.04,
         RS[i],
         paletteRgb,
         tone > maxTone ? maxTone : tone,
@@ -393,7 +343,7 @@ export class Act1View implements ActView {
 
   onPointerDown(e: ActPointerEvent): boolean {
     this.downPos = { x: e.clientX, y: e.clientY };
-    // 스크롤을 방해하지 않도록 false 반환 (클릭/탭 판정은 pointerUp에서)
+    // 모바일 세로 스크롤을 막지 않도록 false 반환
     return false;
   }
 
@@ -437,6 +387,7 @@ export class Act1View implements ActView {
   }
 
   onContextRestored(): void {
+    this.shadowTex.needsUpdate = true;
     this.instanced.instanceMatrix.needsUpdate = true;
     if (this.instanced.instanceColor) this.instanced.instanceColor.needsUpdate = true;
   }
@@ -444,8 +395,7 @@ export class Act1View implements ActView {
   drawDebug(dbg: DebugContext): void {
     const { ctx, project, rect, fps } = dbg;
     ctx.save();
-    // 받침 선분 경계 투영 (rig 월드 행렬 기준 정밀 일치)
-    ctx.strokeStyle = 'rgba(230, 184, 115, 0.85)';
+    ctx.strokeStyle = 'rgba(128, 99, 68, 0.9)';
     ctx.lineWidth = 1.5;
     for (const seg of this.sys.segments) {
       const a = project(this.pxTo3D(seg.ax), this.pyTo3D(seg.ay), 0, this.rig);
@@ -455,7 +405,6 @@ export class Act1View implements ActView {
       ctx.lineTo(b.x, b.y);
       ctx.stroke();
     }
-    // HUD 박스
     const lines = [
       `ACT 01 · SPATIAL-HASH 3D`,
       `FPS: ${fps.toFixed(0)}  CALLS: ${dbg.calls}  TRIS: ${fmtCount(dbg.triangles)}`,
@@ -471,16 +420,13 @@ export class Act1View implements ActView {
     this.handfuls.length = 0;
     this.emitAcc = 0;
     this.added = 0;
-    this.dust.clear();
     this.prewarmInitial();
   }
 
   dispose(): void {
     this.instanced.geometry.dispose();
-    this.beamMat.dispose();
-    this.causticMat.dispose();
-    this.slitGlowMat.dispose();
-    this.dust.dispose();
+    this.shadowTex.dispose();
+    this.shadowMat.dispose();
     this.root.traverse((obj) => {
       if (obj instanceof THREE.Mesh && obj !== this.instanced) {
         obj.geometry.dispose();
@@ -499,15 +445,15 @@ export function drawHudBox(ctx: CanvasRenderingContext2D, x: number, y: number, 
   const bw = w + padX * 2;
   const bh = lines.length * lh + padY * 2;
 
-  ctx.fillStyle = 'rgba(8, 9, 14, 0.82)';
-  ctx.strokeStyle = 'rgba(230, 184, 115, 0.42)';
+  ctx.fillStyle = 'rgba(33, 30, 26, 0.9)';
+  ctx.strokeStyle = 'rgba(128, 99, 68, 0.72)';
   ctx.lineWidth = 1;
   ctx.beginPath();
-  ctx.roundRect(x, y, bw, bh, 6);
+  ctx.roundRect(x, y, bw, bh, 4);
   ctx.fill();
   ctx.stroke();
 
-  ctx.fillStyle = '#F7DCA8';
+  ctx.fillStyle = '#EDE6DA';
   ctx.textAlign = 'left';
   ctx.textBaseline = 'top';
   for (let i = 0; i < lines.length; i++) {

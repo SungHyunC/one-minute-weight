@@ -44,7 +44,7 @@ export function createSandInstancedMesh(material: THREE.Material, capacity: numb
 
   // instanceColor 버퍼 선할당 + DynamicDrawUsage 설정
   const colors = new Float32Array(capacity * 3);
-  const initCol = new THREE.Color('#E6B873');
+  const initCol = new THREE.Color('#A98D68');
   for (let i = 0; i < capacity; i++) {
     const o = i * 3;
     colors[o] = initCol.r;

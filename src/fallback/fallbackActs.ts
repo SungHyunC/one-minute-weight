@@ -1,5 +1,5 @@
 // WebGL 미지원(--disable-webgl 등) 환경을 위한 순수 JS/물리 폴백 컨트롤러
-// WebGL 없이도 1~4막의 모든 버튼·알림 치우기·천칭 계산·1×/5× 모래시계 카운트다운·보관 카드 PNG 저장이 100% 동작한다.
+// WebGL 없이도 1~4막의 모든 버튼·종이 띠 빼기·천칭 계산·60초/12초 모래시계·표본 카드 PNG 저장이 100% 동작한다.
 
 import { GRAINS_PER_MINUTE, MAX_FRAME_DT, SECONDS_PER_GRAIN } from '../core/config';
 import { BalanceBeam } from '../physics/balance';
@@ -48,23 +48,20 @@ export interface Act4Controller {
   visible: boolean;
   phase: HourglassPhase;
   speed: 1 | 5;
-  stillness: number;
   elapsed: number;
   speedPath: (1 | 5)[];
   onPhase: ((phase: HourglassPhase) => void) | null;
   onComplete: (() => void) | null;
   remaining(): number;
-  phraseIndex(): number;
   flip(): boolean;
   setSpeed(speed: 1 | 5): void;
-  distracted(penalty: number): void;
   reset(): void;
 }
 
 export class FallbackAct1 implements Act1Controller {
   visible = true;
   added = 0;
-  private grains = 42;
+  private grains = 160;
   private acc = 0;
 
   grainCount(): number {
@@ -91,7 +88,7 @@ export class FallbackAct1 implements Act1Controller {
   }
 
   reset(): void {
-    this.grains = 42;
+    this.grains = 160;
     this.added = 0;
     this.acc = 0;
   }
@@ -229,7 +226,6 @@ export class FallbackAct4 implements Act4Controller {
   visible = true;
   phase: HourglassPhase = 'idle';
   speed: 1 | 5 = 1;
-  stillness = 100;
   elapsed = 0;
   speedPath: (1 | 5)[] = [];
   onPhase: ((phase: HourglassPhase) => void) | null = null;
@@ -241,15 +237,10 @@ export class FallbackAct4 implements Act4Controller {
     return Math.max(0, 60 - this.sandTime);
   }
 
-  phraseIndex(): number {
-    return Math.min(3, Math.floor(this.sandTime / 15));
-  }
-
   flip(): boolean {
     if (this.phase === 'flipping' || this.phase === 'running') return false;
     this.sandTime = 0;
     this.elapsed = 0;
-    this.stillness = 100;
     this.speedPath = [this.speed];
     this.phase = 'running';
     this.onPhase?.('running');
@@ -261,11 +252,6 @@ export class FallbackAct4 implements Act4Controller {
     if (this.phase === 'running' && this.speedPath[this.speedPath.length - 1] !== speed) {
       this.speedPath.push(speed);
     }
-  }
-
-  distracted(penalty: number): void {
-    if (this.phase !== 'running') return;
-    this.stillness = Math.max(0, this.stillness - penalty);
   }
 
   step(dt: number): void {
@@ -283,7 +269,6 @@ export class FallbackAct4 implements Act4Controller {
     this.phase = 'idle';
     this.sandTime = 0;
     this.elapsed = 0;
-    this.stillness = 100;
     this.speedPath = [];
     this.onPhase?.('idle');
   }

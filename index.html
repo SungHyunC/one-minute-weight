@@ -3,36 +3,42 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <title>1분의 무게 — 딱 1분만 보려 했던 시간은, 생각보다 무겁습니다</title>
+    <title>1분의 무게 · 수장고 작업대 위의 모래 표본</title>
     <meta
       name="description"
-      content="1분 = 60초 = 고운 모래 1,200알. Three.js WebGL 3D 유리·황동 조각과 직접 만든 입자 물리 엔진으로 흘려보낸 1분의 무게를 쌓고, 알림을 치우고, 저울에 달고, 온전한 60초를 모래시계로 지켜보는 단일 페이지 인터랙티브 랜딩."
+      content="박물관 수장고 작업대 위의 무광 석재 트레이, 붕규산 유리, 산화 황동, 건조 규사 1,200알로 1분의 무게를 체감하는 단일 페이지 인터랙티브 아카이브."
     />
-    <meta name="theme-color" content="#08090E" />
-    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#E8E1D4" />
+    <meta name="color-scheme" content="light dark" />
     <meta name="referrer" content="no-referrer" />
     <meta property="og:type" content="website" />
     <meta property="og:locale" content="ko_KR" />
     <meta property="og:site_name" content="1분의 무게 (ONE MINUTE)" />
-    <meta property="og:title" content="1분의 무게 (ONE MINUTE)" />
+    <meta property="og:title" content="1분의 무게 · 수장고 작업대 위의 모래 표본" />
     <meta
       property="og:description"
-      content="딱 1분만 보려 했던 시간은, 생각보다 무겁습니다. 1,200알의 금빛 모래로 체감하는 온전한 1분."
+      content="딱 1분만 보려 했던 시간은, 생각보다 무겁습니다. 1,200알의 건조 규사로 체감하는 온전한 1분."
     />
     <meta property="og:url" content="https://sunghyunc.github.io/one-minute-weight/" />
     <meta name="twitter:card" content="summary" />
     <meta name="twitter:title" content="1분의 무게 (ONE MINUTE)" />
     <meta
       name="twitter:description"
-      content="딱 1분만 보려 했던 시간은, 생각보다 무겁습니다. 1,200알의 금빛 모래로 체감하는 온전한 1분."
+      content="딱 1분만 보려 했던 시간은, 생각보다 무겁습니다. 1,200알의 건조 규사로 체감하는 온전한 1분."
     />
     <link
       rel="icon"
       type="image/svg+xml"
-      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%2308090E'/%3E%3Cpath d='M17 9h30M17 55h30' stroke='%23E6B873' stroke-width='4' stroke-linecap='round'/%3E%3Cpath d='M21 11c0 12 9 15 11 21-2 6-11 9-11 21h22c0-12-9-15-11-21 2-6 11-9 11-21z' fill='none' stroke='%23F7DCA8' stroke-width='2.6' stroke-linejoin='round'/%3E%3Cpath d='M24.5 51c2-6.5 5.5-9 7.5-10 2 1 5.5 3.5 7.5 10z' fill='%23E6B873'/%3E%3Ccircle cx='32' cy='36' r='1.7' fill='%23F7DCA8'/%3E%3C/svg%3E"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='10' fill='%23E8E1D4'/%3E%3Cpath d='M18 11h28M18 53h28' stroke='%23806344' stroke-width='3.5' stroke-linecap='round'/%3E%3Cpath d='M22 13c0 11 8 14 10 19-2 5-10 8-10 19h20c0-11-8-14-10-19 2-5 10-8 10-19z' fill='none' stroke='%2322211D' stroke-width='2.4' stroke-linejoin='round'/%3E%3Cpath d='M25 49c1.8-6 5-8.2 7-9.2 2 1 5.2 3.2 7 9.2z' fill='%23A98D68'/%3E%3C/svg%3E"
     />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
-    <!-- 글꼴: Pretendard Variable · JetBrains Mono (둘 다 SIL Open Font License 1.1) -->
+    <!-- 글꼴: Noto Serif KR, Pretendard Variable, JetBrains Mono (모두 SIL OFL 1.1) -->
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Noto+Serif+KR:wght@400;500;600;700&display=swap"
+    />
     <link
       rel="stylesheet"
       href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css"
@@ -40,308 +46,299 @@
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/jetbrains-mono@5.2.8/400.css" />
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/jetbrains-mono@5.2.8/500.css" />
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/jetbrains-mono@5.2.8/600.css" />
+    <link rel="stylesheet" href="/src/styles.css" />
     <script type="module" src="/src/main.ts"></script>
   </head>
   <body>
     <a class="skip-link" href="#act-1">본문 바로가기</a>
 
-    <!-- 단일 공유 풀스크린 WebGL 3D 무대 + 선택적 물리 보기 HUD 오버레이 -->
+    <!-- 단일 공유 네이티브 WebGL 3D 무대(투명 배경) + 선택적 물리 보기 HUD 오버레이 -->
     <canvas id="webgl-canvas" class="webgl-backdrop" aria-hidden="true"></canvas>
     <canvas id="debug-canvas" class="debug-overlay" aria-hidden="true"></canvas>
-    <div class="ambient-vignette" aria-hidden="true"></div>
 
-    <header class="topbar" id="topbar">
+    <header class="topbar" id="topbar" data-surface="light">
       <div class="topbar-inner">
-        <a class="brand" href="#act-1">1분의 무게</a>
-        <nav class="act-nav" aria-label="막 이동">
-          <p class="act-count num" aria-hidden="true"><b id="act-count-now">01</b><span> / 05</span></p>
-          <ol>
-            <li><a href="#act-1" data-act="1" aria-current="step"><span class="act-num">01</span><span class="sr-only">막 · 딱 1분만 보려 했다</span></a></li>
-            <li><a href="#act-2" data-act="2"><span class="act-num">02</span><span class="sr-only">막 · 방해의 벽</span></a></li>
-            <li><a href="#act-3" data-act="3"><span class="act-num">03</span><span class="sr-only">막 · 하루의 무게</span></a></li>
-            <li><a href="#act-4" data-act="4"><span class="act-num">04</span><span class="sr-only">막 · 온전한 1분</span></a></li>
-            <li><a href="#act-5" data-act="5"><span class="act-num">05</span><span class="sr-only">막 · 마무리와 출처</span></a></li>
-          </ol>
-        </nav>
+        <div class="topbar-left">
+          <a class="brand" href="#act-1">1분의 무게</a>
+          <nav class="act-nav" aria-label="막 이동">
+            <ol>
+              <li>
+                <a href="#act-1" data-act="1" aria-current="step">
+                  <span class="act-dot" aria-hidden="true"></span>
+                  <span class="act-idx num">1</span>
+                  <span class="sr-only">막 · 딱 1분만 보려 했다</span>
+                </a>
+              </li>
+              <li>
+                <a href="#act-2" data-act="2">
+                  <span class="act-dot" aria-hidden="true"></span>
+                  <span class="act-idx num">2</span>
+                  <span class="sr-only">막 · 흘러야 할 시간이 막혔다</span>
+                </a>
+              </li>
+              <li>
+                <a href="#act-3" data-act="3">
+                  <span class="act-dot" aria-hidden="true"></span>
+                  <span class="act-idx num">3</span>
+                  <span class="sr-only">막 · 하루에 흘려보낸 시간의 무게</span>
+                </a>
+              </li>
+              <li>
+                <a href="#act-4" data-act="4">
+                  <span class="act-dot" aria-hidden="true"></span>
+                  <span class="act-idx num">4</span>
+                  <span class="sr-only">막 · 지금, 아무것도 하지 않는 60초</span>
+                </a>
+              </li>
+            </ol>
+          </nav>
+        </div>
         <div class="utils" role="group" aria-label="보기 설정">
           <button type="button" class="util" id="toggle-sound" aria-pressed="false">
-            <span class="util-mark" aria-hidden="true"></span><span class="util-label">소리 끔</span>
-          </button>
-          <button type="button" class="util" id="toggle-physics" aria-pressed="false" aria-label="물리 보기">
-            <span class="util-mark" aria-hidden="true"></span><span class="util-label">물리<span class="util-more"> 보기</span></span>
+            <span class="util-label">소리 끔</span>
           </button>
           <button type="button" class="util" id="toggle-motion" aria-pressed="false">
-            <span class="util-mark" aria-hidden="true"></span><span class="util-label">모션 줄이기</span>
+            <span class="util-label">모션 줄이기</span>
           </button>
         </div>
       </div>
     </header>
 
     <main id="main">
-      <!-- 1막 ------------------------------------------------------------ -->
-      <section class="act act-1" id="act-1" aria-labelledby="act1-title">
-        <div class="act-copy">
-          <p class="eyebrow">01 / 60 SECONDS = 1,200 GRAINS</p>
-          <h1 class="headline" id="act1-title">딱 1분만 보려 했다.</h1>
-          <p class="lead">스크롤 한 번, 짧은 영상 하나. 가볍게 흘려보낸 1분이 지금 어둠 속 빛기둥 아래 쌓이고 있습니다.</p>
+      <!-- 1막: 밝은 석회지(#E8E1D4), 비대칭 12열 (4 : 1 : 7) -->
+      <section class="act act-1" id="act-1" data-surface="light" aria-labelledby="act1-title">
+        <div class="act1-grid">
+          <h1 class="act1-title" id="act1-title">딱 1분만 <br />보려 했다.</h1>
+
+          <div class="act1-specimen">
+            <div
+              class="stage stage-1"
+              id="stage-1"
+              tabindex="0"
+              role="button"
+              aria-label="무광 현무암 석재 표본 트레이. 모래 위를 쓸거나 Enter 또는 Space로 모래 한 줌을 더합니다."
+            >
+              <div class="stage-fallback">
+                <p class="fallback-title">WebGL 비활성 정적 모드</p>
+                <p class="fallback-meta num" id="fb-a1">쌓인 모래 160알</p>
+                <p class="fallback-note">트레이를 누르거나 아래 버튼으로 모래 한 줌을 더할 수 있습니다.</p>
+              </div>
+            </div>
+            <p class="specimen-caption num" id="a1-caption">표본 01 · 1분 = 1,200알 · 현재 160알</p>
+          </div>
+
+          <p class="act1-hint">손가락으로 모래를 쓸어보세요.</p>
+
+          <div class="act1-action">
+            <button type="button" class="btn btn-ink" id="a1-handful">모래 한 줌</button>
+          </div>
         </div>
-        <div
-          class="stage stage-1"
-          id="stage-1"
-          tabindex="0"
-          role="button"
-          aria-label="3D 황동 노즐과 흑요석 좌대. 모래 위를 쓸거나, Enter 또는 Space로 모래 한 줌을 더합니다."
-        >
-          <p class="stage-fallback">이 기기에서는 WebGL 3D 가속을 사용할 수 없어 정적 안내 모드로 표시됩니다. 아래 버튼으로 1분 체험을 계속하실 수 있습니다.</p>
-        </div>
-        <div class="act-panel">
-          <p class="meter">
-            <span class="meter-label">쌓인 모래</span>
-            <b class="num" id="a1-count">0</b><span class="meter-unit" id="a1-unit"> / 1,200알</span>
-            <span class="meter-sep" aria-hidden="true">·</span>
-            <b class="num" id="a1-sec">0.0</b><span class="meter-unit" id="a1-tail">초</span>
-          </p>
-          <div class="meter-bar" aria-hidden="true"><span id="a1-bar"></span></div>
-          <p class="hint">고운 석영 모래 한 알은 0.05초. 모래 언덕을 쓸어 보거나, 눌러서 한 줌 더 떨어뜨려 보세요.</p>
-          <button type="button" class="btn btn-gold" id="a1-handful">모래 한 줌 더하기</button>
-        </div>
-        <a class="scroll-cue" href="#act-2">아래로 내려 방해를 치워 보세요 <span class="cue-arrow" aria-hidden="true">↓</span></a>
       </section>
 
-      <!-- 막 사이 연속 모래 브리지 -->
-      <div class="bridge" id="bridge-1" data-state="idle" aria-hidden="true">
-        <span class="bridge-line"></span>
-        <span class="bridge-grain" style="--i: 0"></span>
-        <span class="bridge-grain" style="--i: 1"></span>
-        <span class="bridge-grain" style="--i: 2"></span>
-        <span class="bridge-grain" style="--i: 3"></span>
-        <span class="bridge-grain" style="--i: 4"></span>
-        <span class="bridge-grain" style="--i: 5"></span>
-        <span class="bridge-tag">01 → 02 · 쌓인 모래 0알</span>
-      </div>
+      <!-- 2막: 따뜻한 암부(#211E1A), 와이드 깔때기 목 측면 클로즈업 (중앙 집중) -->
+      <section class="act act-2" id="act-2" data-surface="dark" aria-labelledby="act2-title">
+        <div class="act2-wrap">
+          <div class="act2-head">
+            <h2 id="act2-title">흘러야 할 시간이 막혔다.</h2>
+            <p class="act-sub">끼어 있는 종이 띠를 잡아 빼보세요.</p>
+          </div>
 
-      <!-- 2막 ------------------------------------------------------------ -->
-      <section class="act act-2" id="act-2" aria-labelledby="act2-title">
-        <div class="act-copy">
-          <p class="eyebrow">02 / INTERRUPTIONS</p>
-          <h2 class="headline" id="act2-title">흘러야 할 시간이 막혔다.</h2>
-          <p class="lead">
-            1분은 혼자 오지 않습니다. 알림 하나를 열면 다음 알림이 유리 깔때기를 가로막고, 그동안 시간은 그 자리에 멈춰 쌓입니다.
-            알림 슬랩을 직접 잡아 던지거나 눌러 치워 보세요.
-          </p>
-        </div>
-        <div
-          class="stage stage-2"
-          id="stage-2"
-          tabindex="0"
-          role="button"
-          aria-label="3D 유리 깔때기 안에 알림 슬랩 5개가 끼어 있습니다. 슬랩을 끌어 던지거나 Enter 또는 Space로 치웁니다."
-          aria-describedby="a2-status"
-        >
-          <p class="stage-fallback">WebGL 비활성 환경입니다. 아래 알림 목록 버튼이나 Space 키로 방해를 치워 보세요.</p>
-        </div>
-        <div class="act-status">
-          <div class="status-row">
-            <p class="status" id="a2-status">
-              <span class="status-label">막힌 방해</span>
-              <b class="status-num num" id="a2-count">5</b><span class="status-unit">개</span>
-            </p>
-            <p class="flow-badge num" aria-live="off">
-              <span class="flow-label">FLOW</span>
-              <b id="a2-flow">0.0</b>
-              <span class="flow-unit">grains/s</span>
+          <div
+            class="stage stage-2"
+            id="stage-2"
+            tabindex="0"
+            role="button"
+            aria-label="투명 유리 깔때기 목에 종이 띠 5장이 끼어 있습니다. 띠를 잡아 빼거나 Enter 또는 Space로 하나씩 뺍니다."
+            aria-describedby="a2-reveal"
+          >
+            <div class="stage-fallback">
+              <p class="fallback-title">WebGL 비활성 정적 모드</p>
+              <p class="fallback-meta num" id="fb-a2">끼어 있는 종이 띠 5장</p>
+              <p class="fallback-note">영역을 누르거나 아래 버튼, Space 키로 종이 띠를 하나씩 뺄 수 있습니다.</p>
+            </div>
+          </div>
+
+          <div class="act2-foot">
+            <button type="button" class="btn btn-quiet-dark" id="a2-clear">
+              <span>띠 하나 빼기</span>
+              <kbd>Space</kbd>
+            </button>
+            <p class="act2-reveal" id="a2-reveal" aria-live="polite" data-visible="false">
+              비로소 시간이 흐릅니다.
             </p>
           </div>
-          <p class="status-text" id="a2-text">알림 다섯 개가 시간의 흐름을 막고 있습니다.</p>
-        </div>
-        <div class="act-panel">
-          <ol class="notice-list" id="a2-list" aria-label="막고 있는 알림"></ol>
-          <button type="button" class="btn btn-primary" id="a2-clear">알림 하나 치우기 <kbd>Space</kbd></button>
         </div>
       </section>
 
-      <div class="bridge" id="bridge-2" data-state="blocked" aria-hidden="true">
-        <span class="bridge-line"></span>
-        <span class="bridge-grain" style="--i: 0"></span>
-        <span class="bridge-grain" style="--i: 1"></span>
-        <span class="bridge-grain" style="--i: 2"></span>
-        <span class="bridge-grain" style="--i: 3"></span>
-        <span class="bridge-grain" style="--i: 4"></span>
-        <span class="bridge-grain" style="--i: 5"></span>
-        <span class="bridge-tag">02 → 03 · 알림 5개에 막혀 있음</span>
-      </div>
+      <!-- 3막: 밝은 석회지(#E8E1D4), 정면 대칭 천칭 구도 -->
+      <section class="act act-3" id="act-3" data-surface="light" aria-labelledby="act3-title">
+        <div class="act3-wrap">
+          <div class="act3-head">
+            <h2 id="act3-title">하루에 흘려보낸 시간의 무게.</h2>
+            <p class="act3-sub num" id="a3-subtitle">예시 · 하루 47분</p>
+            <fieldset class="preset-group">
+              <legend class="sr-only">오른쪽 접시 시간 예시 선택</legend>
+              <div class="preset-row" id="a3-presets"></div>
+            </fieldset>
+          </div>
 
-      <!-- 3막 ------------------------------------------------------------ -->
-      <section class="act act-3" id="act-3" aria-labelledby="act3-title">
-        <div class="act-copy">
-          <p class="eyebrow">03 / THE WEIGHT OF A DAY</p>
-          <h2 class="headline" id="act3-title">1분이 하루에 47번 모이면.</h2>
-          <p class="lead">
-            무심코 연 화면 하나에는 1분이면 충분합니다. 그 1분이 하루에 몇 번이나 모일까요? 오른쪽 유리 접시에는 흘려보낸
-            시간이, 왼쪽 접시에는 그 시간으로 할 수 있었던 일이 올라갑니다.
-          </p>
-        </div>
-        <div class="stage stage-3" id="stage-3" role="img" aria-label="3D 황동과 유리 아포세카리 천칭 저울" aria-describedby="a3-summary">
-          <p class="stage-fallback">WebGL 비활성 환경입니다. 아래 시간 프리셋과 활동을 선택해 무게 균형을 확인하세요.</p>
-        </div>
-        <div class="act-panel">
-          <fieldset class="control-group">
-            <legend>오른쪽 접시 · 흘려보낸 시간</legend>
-            <div class="segmented" id="a3-presets"></div>
-          </fieldset>
-          <fieldset class="control-group">
-            <legend>왼쪽 접시 · 대신 할 수 있었던 일</legend>
-            <div class="chips" id="a3-values"></div>
-          </fieldset>
-          <p class="summary" id="a3-summary" aria-live="polite"></p>
-          <p class="weights num" id="a3-weights" aria-hidden="true"></p>
-          <p class="fine">이 저울에서 모래 1알 = 10초. 시간 프리셋은 이해를 돕기 위한 예시 값입니다.</p>
+          <div
+            class="stage stage-3"
+            id="stage-3"
+            role="img"
+            aria-label="정면 대칭 산화 황동과 유리 천칭 저울. 오른쪽에는 흘려보낸 시간의 모래, 왼쪽에는 선택한 활동의 분 단위 추가 놓입니다."
+            aria-describedby="a3-summary"
+          >
+            <div class="stage-fallback">
+              <p class="fallback-title">WebGL 비활성 정적 모드</p>
+              <p class="fallback-meta num" id="fb-a3">오른쪽 47분 · 왼쪽 0분</p>
+              <p class="fallback-note">위 시간 예시와 아래 활동 칩으로 무게 균형을 비교할 수 있습니다.</p>
+            </div>
+          </div>
+
+          <div class="act3-foot">
+            <fieldset class="value-group">
+              <legend class="sr-only">왼쪽 접시 활동 추 선택</legend>
+              <div class="chip-row" id="a3-values"></div>
+            </fieldset>
+            <p class="act3-summary" id="a3-summary" aria-live="polite"></p>
+          </div>
         </div>
       </section>
 
-      <div class="bridge" id="bridge-3" data-state="flow" aria-hidden="true">
-        <span class="bridge-line"></span>
-        <span class="bridge-grain" style="--i: 0"></span>
-        <span class="bridge-grain" style="--i: 1"></span>
-        <span class="bridge-grain" style="--i: 2"></span>
-        <span class="bridge-grain" style="--i: 3"></span>
-        <span class="bridge-grain" style="--i: 4"></span>
-        <span class="bridge-grain" style="--i: 5"></span>
-        <span class="bridge-tag">03 → 04 · 하루 47분 → 지금 1분</span>
-      </div>
+      <!-- 4막: 따뜻한 암부(#211E1A), 순수한 성소 중앙 구도 -->
+      <section class="act act-4" id="act-4" data-surface="dark" data-phase="idle" aria-labelledby="act4-title">
+        <div class="act4-wrap">
+          <div class="act4-head">
+            <h2 id="act4-title">지금, 아무것도 하지 않는 60초.</h2>
+            <p class="act4-fast-note num" id="a4-fast-note" hidden>12초 체험 중</p>
+          </div>
 
-      <!-- 4막 ------------------------------------------------------------ -->
-      <section class="act act-4" id="act-4" aria-labelledby="act4-title">
-        <div class="act-copy">
-          <p class="eyebrow">04 / ONE WHOLE MINUTE</p>
-          <h2 class="headline" id="act4-title">지금, 아무것도 하지 않는 60초.</h2>
-          <p class="lead">
-            <span class="context" id="a4-context">하루 47분 가운데, 지금 단 1분.</span>
-            3D 유리 모래시계를 뒤집고, 1,200알이 모두 떨어질 때까지 그저 바라보세요. 모래시계를 직접 눌러 시작할 수도 있습니다.
-          </p>
-        </div>
-        <div
-          class="stage stage-4"
-          id="stage-4"
-          tabindex="0"
-          role="button"
-          aria-label="3D 붕규산 유리 모래시계. Enter 또는 Space로 뒤집어 1분을 시작합니다."
-        >
-          <p class="stage-fallback">WebGL 비활성 환경입니다. 아래 버튼으로 1분 모래시계 카운트다운과 보관 카드를 체험하실 수 있습니다.</p>
-        </div>
-        <div class="act-panel">
-          <div class="clock-wrap">
-            <p class="clock num" id="a4-clock" aria-hidden="true">01:00.0</p>
-            <p class="phrase" id="a4-phrase" aria-live="polite">모래시계를 뒤집으면, 1분이 시작됩니다.</p>
-          </div>
-          <div class="row">
-            <button type="button" class="btn btn-primary" id="a4-flip">모래시계 뒤집기 — 1분 시작</button>
-          </div>
-          <fieldset class="control-group">
-            <legend>배속</legend>
-            <div class="segmented" id="a4-speed">
-              <label class="seg"><input type="radio" name="a4-speed" value="1" checked /><span>1× 실제 60초</span></label>
-              <label class="seg"><input type="radio" name="a4-speed" value="5" /><span>5× 빠른 체험 12초</span></label>
+          <div
+            class="stage stage-4"
+            id="stage-4"
+            tabindex="0"
+            role="button"
+            aria-label="붕규산 유리와 산화 황동 60초 모래시계. 클릭하거나 Enter, Space 키로 뒤집습니다."
+          >
+            <div class="stage-fallback">
+              <p class="fallback-title">WebGL 비활성 정적 모드</p>
+              <p class="fallback-meta num" id="fb-a4">60초 대기 중</p>
+              <p class="fallback-note">이 영역을 누르거나 아래 뒤집기 버튼으로 60초를 시작할 수 있습니다.</p>
             </div>
-          </fieldset>
-          <p class="still">
-            <span>고요함 지수</span> <b class="num" id="a4-still">100</b>
-            <span class="still-note">포인터를 거세게 흔들면 모래도 고요함 지수도 함께 흔들리고, 탭을 떠나도 내려갑니다.</span>
-          </p>
-          <a class="card-link" id="a4-card-link" href="#card-panel" hidden>보관 카드 열기 <span aria-hidden="true">↓</span></a>
-        </div>
+          </div>
 
-        <div class="card-panel" id="card-panel" hidden aria-labelledby="card-title">
-          <div class="card-head">
-            <p class="eyebrow">ARCHIVE · OBSIDIAN &amp; GOLD</p>
-            <h3 class="card-title" id="card-title" tabindex="-1">오늘의 1분 보관 카드</h3>
-          </div>
-          <div class="card-grid">
-            <div class="card-preview">
-              <canvas id="card-canvas" role="img" aria-label="오늘의 온전한 1분 보관 카드 미리보기"></canvas>
+          <div class="act4-foot">
+            <p class="act4-clock num" id="a4-clock" aria-live="off">01:00.0</p>
+            <p class="act4-done-line" id="a4-done-line" aria-live="polite" hidden>
+              이제 화면을 놓아도 좋습니다.
+            </p>
+            <div class="act4-actions">
+              <button type="button" class="btn btn-chalk" id="a4-flip">뒤집기</button>
+              <button
+                type="button"
+                class="btn btn-quiet-dark"
+                id="a4-card-toggle"
+                aria-expanded="false"
+                aria-controls="card-panel"
+                hidden
+              >
+                표본 카드 남기기
+              </button>
             </div>
-            <div class="card-form">
-              <label class="field-label" for="card-line">오늘 지키고 싶은 한 줄</label>
-              <input id="card-line" class="field" type="text" maxlength="40" autocomplete="off" spellcheck="false" />
-              <div class="suggestions" id="card-suggestions" role="group" aria-label="추천 문구"></div>
-              <dl class="card-stats">
-                <div><dt>완료 시각</dt><dd class="num" id="card-time">—</dd></div>
-                <div><dt>쌓인 모래 · 01</dt><dd class="num" id="card-sand">—</dd></div>
-                <div><dt>치운 방해 · 02</dt><dd class="num" id="card-cleared">—</dd></div>
-                <div><dt>하루의 무게 · 03</dt><dd class="num" id="card-day">—</dd></div>
-                <div><dt>고요함 지수 · 04</dt><dd class="num" id="card-still">—</dd></div>
-                <div><dt>지켜본 시간</dt><dd class="num" id="card-mode">—</dd></div>
-              </dl>
-              <button type="button" class="btn btn-primary" id="card-save">PNG로 저장하기</button>
-              <p class="fine">카드는 이 브라우저 안에서만 만들어지며, 어디에도 전송되거나 저장되지 않습니다.</p>
+          </div>
+
+          <div class="card-panel" id="card-panel" hidden aria-labelledby="card-title">
+            <div class="card-grid">
+              <div class="card-preview">
+                <canvas id="card-canvas" role="img" aria-label="오늘의 1분 표본 카드 미리보기"></canvas>
+              </div>
+              <div class="card-form">
+                <h3 id="card-title" tabindex="-1">오늘의 1분 표본 카드</h3>
+                <label class="field-label" for="card-line">오늘의 한 줄</label>
+                <input id="card-line" class="field" type="text" maxlength="40" autocomplete="off" spellcheck="false" />
+                <div class="suggestions" id="card-suggestions" role="group" aria-label="추천 문구"></div>
+                <dl class="card-stats">
+                  <div><dt>완료 시각</dt><dd class="num" id="card-time">-</dd></div>
+                  <div><dt>쌓인 모래</dt><dd class="num" id="card-sand">-</dd></div>
+                  <div><dt>빼낸 띠</dt><dd class="num" id="card-cleared">-</dd></div>
+                  <div><dt>하루의 무게</dt><dd class="num" id="card-day">-</dd></div>
+                  <div><dt>지켜본 시간</dt><dd class="num" id="card-mode">-</dd></div>
+                </dl>
+                <button type="button" class="btn btn-ink" id="card-save">PNG 저장</button>
+                <p class="card-fine">카드는 이 브라우저 안에서만 생성되며 외부로 전송되지 않습니다.</p>
+              </div>
             </div>
           </div>
         </div>
       </section>
 
-      <div class="bridge" id="bridge-4" data-state="idle" aria-hidden="true">
-        <span class="bridge-line"></span>
-        <span class="bridge-grain" style="--i: 0"></span>
-        <span class="bridge-grain" style="--i: 1"></span>
-        <span class="bridge-grain" style="--i: 2"></span>
-        <span class="bridge-grain" style="--i: 3"></span>
-        <span class="bridge-grain" style="--i: 4"></span>
-        <span class="bridge-grain" style="--i: 5"></span>
-        <span class="bridge-tag">04 → 05 · 모래시계를 기다리는 중</span>
-      </div>
+      <!-- 5막: 제작 노트 & 출처 (밝은 석회지 #E8E1D4, 전시 도록 판권면) -->
+      <section class="act act-5" id="act-5" data-surface="light" aria-labelledby="act5-title">
+        <div class="act5-wrap">
+          <div class="colophon-top">
+            <h2 id="act5-title">제작 노트</h2>
+            <div class="colophon-controls" role="group" aria-label="관람 도구">
+              <button type="button" class="util-colophon" id="restart">다시 처음부터</button>
+              <button type="button" class="util-colophon" id="toggle-physics" aria-pressed="false">
+                <span class="util-label">물리 보기</span>
+              </button>
+              <button type="button" class="util-colophon" id="toggle-fast" aria-pressed="false">
+                <span class="util-label">빠른 체험 (12초)</span>
+              </button>
+            </div>
+          </div>
 
-      <!-- 5막 ------------------------------------------------------------ -->
-      <section class="act act-5" id="act-5" aria-labelledby="act5-title">
-        <div class="ending">
-          <p class="eyebrow">05 / END</p>
-          <h2 class="headline" id="act5-title">이 페이지는 여기서 끝납니다.</h2>
-          <p class="lead">이제 화면을 잠시 내려놓아도 좋습니다.</p>
-          <button type="button" class="btn btn-gold" id="restart">다시 처음부터 보기 <span aria-hidden="true">↑</span></button>
+          <footer class="colophon" aria-label="한 장 규칙, 물리 구현, 접근성, 프라이버시, 라이선스">
+            <div class="col">
+              <h3>한 장 규칙</h3>
+              <p>
+                다른 URL로 이동하는 서브 페이지 없이 단일 HTML 한 장으로 구성했습니다. 막 사이 이동은 모두 페이지 안
+                스크롤과 앵커 이동으로만 동작합니다.
+              </p>
+            </div>
+            <div class="col">
+              <h3>물리와 렌더링</h3>
+              <p>
+                후처리 블룸과 보케를 모두 배제하고 네이티브 WebGLRenderer 직접 렌더링으로 60fps를 유지합니다.
+                직접 만든 Spatial-Hash 입자 물리(Verlet · PBD · 정지/운동 마찰 · 안식각), OBB 종이 띠 강체,
+                토크 기반 천칭 저울, 1,200알 순수 물리 목 통과 모래시계, Web Audio API 절차적 사운드(기본 음소거)로
+                구현했습니다.
+              </p>
+            </div>
+            <div class="col">
+              <h3>접근성</h3>
+              <p>
+                데스크톱과 모바일 반응형, 키보드 단독 조작(Tab · Enter · Space), 시스템 및 수동 모션 줄이기 토글,
+                WebGL 비활성 환경 정적 폴백, 스크린리더 실시간 안내를 지원합니다.
+              </p>
+            </div>
+            <div class="col">
+              <h3>프라이버시</h3>
+              <p>
+                서버 전송, 쿠키, 외부 추적 스크립트가 없습니다. 입력한 문구와 2배 고해상도 PNG 표본 카드는 100%
+                브라우저 로컬에서만 생성되며, 모션 줄이기 설정만 이 브라우저에 기억합니다.
+              </p>
+            </div>
+            <div class="col col-wide">
+              <h3>저작권 및 오픈소스 라이선스</h3>
+              <p>
+                외부 사진, 일러스트, 3D 모델(.glb/.obj), HDRI(.hdr), 음원 파일 없이 모든 재질과 소리를 코드로 직접
+                생성했습니다. Three.js 0.187.0 (MIT) · Noto Serif KR (SIL OFL 1.1) · Pretendard Variable v1.3.9
+                (SIL OFL 1.1) · JetBrains Mono 5.2.8 (SIL OFL 1.1) · Vite 7.3.8 (MIT) · TypeScript 5.9.3
+                (Apache-2.0) · @types/three 0.187.0 (MIT) · @types/node 20.19.43 (MIT).
+              </p>
+            </div>
+          </footer>
+
+          <p class="credit">© 2026 1분의 무게 (ONE MINUTE) · Parallax 제1회 해커톤: 랜딩톤 출품작</p>
         </div>
-        <footer class="colophon" aria-label="접근성 · 구현 · 출처 안내">
-          <div class="col">
-            <h3>한 장 규칙</h3>
-            <p>다른 주소로 이동하는 서브 페이지 없이, 단일 HTML 한 장으로 구성했습니다. 막 사이 이동은 페이지 안 스크롤뿐입니다.</p>
-          </div>
-          <div class="col">
-            <h3>3D &amp; 물리 구현</h3>
-            <p>
-              Three.js (WebGL 단일 공유 렌더러, PMREM 절차적 스튜디오 환경맵, UnrealBloomPass, 커스텀 GLSL 프레넬·커스틱·보케 셰이더)
-              + 직접 만든 Spatial-Hash 입자 물리(Verlet + PBD, 접선 마찰과 질량 스케일링 안식각), OBB 강체 알림 슬랩,
-              토크 기반 천칭, 1,200알 목 게이트 모래시계, Web Audio API 절차적 사운드(기본 음소거).
-            </p>
-          </div>
-          <div class="col">
-            <h3>접근성</h3>
-            <p>
-              데스크톱·모바일 반응형, 키보드만으로 모든 체험 조작(Tab · Enter · Space), 모션 줄이기(prefers-reduced-motion +
-              수동 토글), WebGL 미지원 폴백, 스크린리더 상태 안내.
-            </p>
-          </div>
-          <div class="col">
-            <h3>프라이버시</h3>
-            <p>
-              쿠키·추적 스크립트·서버 전송이 없습니다. 입력한 문구와 고해상도 PNG 보관 카드는 100% 브라우저 로컬에서만
-              처리되며, 「모션 줄이기」 선택값만 이 브라우저(localStorage)에 기억합니다.
-            </p>
-          </div>
-          <div class="col">
-            <h3>저작권 및 오픈소스 라이선스</h3>
-            <p>
-              외부 이미지·3D 모델(.glb/.obj)·HDRI(.hdr)·음원 파일 없음 — 모든 3D 유리·황동·모래·조명·소리를 코드로 절차적 생성했습니다.
-              런타임 라이브러리: three 0.187.0 (MIT). 개발 의존성: @types/three 0.187.0 (MIT) · Vite 7.3.8 (MIT) ·
-              TypeScript 5.9.3 (Apache-2.0) · @types/node 20.19.43 (MIT). 글꼴: Pretendard Variable v1.3.9 (SIL OFL 1.1) ·
-              JetBrains Mono 5.2.8 (SIL OFL 1.1), jsDelivr CDN 제공.
-            </p>
-          </div>
-        </footer>
-        <p class="credit">© 2026 1분의 무게 (ONE MINUTE) · Parallax 제1회 해커톤: 랜딩톤 출품작</p>
       </section>
     </main>
 
     <div id="live-region" class="sr-only" aria-live="polite" aria-atomic="true"></div>
     <noscript>
-      <p class="noscript">이 페이지의 3D 모래 물리 체험은 JavaScript가 필요합니다. 글은 그대로 읽으실 수 있습니다.</p>
+      <p class="noscript">이 페이지의 모래 물리 표본은 JavaScript가 필요합니다. 글은 그대로 읽으실 수 있습니다.</p>
     </noscript>
   </body>
 </html>

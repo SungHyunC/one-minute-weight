@@ -1,40 +1,54 @@
-// 디자인 토큰과 물리 상수 — v2 Midnight Obsidian & Champagne Gold Edition
+// 디자인 토큰과 물리 상수 — v4 「수장고 작업대 위의 모래 표본」
 // CSS 변수(styles.css)와 같은 값을 유지한다.
 
 export const COLORS = {
-  obsidian: '#08090E',
-  obsidianDeep: '#0B0C13',
-  twilight: '#13111A',
-  ink: '#F3EFE6',
-  muted: '#A39B8F',
-  line: 'rgba(230, 184, 115, 0.16)',
-  ruby: '#FF453A', // 오직 2막 알림 슬랩 LED에만 사용
-  champagne: '#F7DCA8',
-  gold: '#E6B873',
-  amber: '#C88A44',
-  bronze: '#9B642A',
-  /** UI·카드·디버그용 샴페인 골드 모래 강조색 4톤 */
-  sand: ['#E6B873', '#F7DCA8', '#C88A44', '#9B642A'] as const,
-};
+  // 밝은 공간 (1막 · 3막 · 5막 제작 노트)
+  paper: '#E8E1D4',
+  paperElevated: '#EFE9DE',
+  ink: '#22211D',
+  inkMuted: '#5B564D',
+  lineLight: '#CEC6B6',
+
+  // 따뜻한 암부 (2막 · 4막)
+  darkroom: '#211E1A',
+  darkElevated: '#2B2721',
+  chalk: '#EDE6DA',
+  chalkMuted: '#ADA597',
+  lineDark: '#3B362E',
+
+  // 무광 석재 표본 트레이 · 추
+  basalt: '#2B2824',
+  // 종이 띠 바탕
+  paperStrip: '#DDD5C7',
+
+  // 재질 전용 포인트 색 (UI 버튼·테두리 남발 금지)
+  brass: '#806344', // 오직 3D 산화 황동 금속
+  brassDark: '#5A452E', // 산화 황동 음영부
+  sealRed: '#8B3E32', // 오직 2막 종이 띠 인장 점
+} as const;
 
 /**
- * 샴페인 골드·호박빛 석영 규사 10톤 (밝은 샴페인 석영 → 황금 모래 → 호박색 → 짙은 청동 운모).
- * SAND_WEIGHTS 는 각 톤의 출현 비율(합 1).
+ * 비발광 천연 건조 규사 10톤:
+ * 밝은 석영 베이지(#C9B99F 계열) → 중간 규사 황토(#A98D68 계열) → 어두운 현무암·운모(#6E5B46 계열).
+ * SAND_WEIGHTS 는 각 톤의 출현 비율(합 1.0).
  */
 export const SAND_TONES = [
-  '#FFF1CF',
-  '#F7DCA8',
-  '#EECA88',
-  '#E6B873',
-  '#DBA65C',
-  '#C88A44',
-  '#B67A38',
-  '#9B642A',
-  '#7D4E20',
-  '#5A3718',
+  '#D2C4AD',
+  '#C9B99F',
+  '#C0AE92',
+  '#B69F7D',
+  '#A98D68',
+  '#9C805C',
+  '#8F7453',
+  '#7D664C',
+  '#6E5B46',
+  '#594A39',
 ] as const;
-export const SAND_WEIGHTS = [0.06, 0.11, 0.14, 0.18, 0.16, 0.13, 0.09, 0.06, 0.04, 0.03] as const;
 
+export const SAND_WEIGHTS = [0.08, 0.14, 0.16, 0.17, 0.16, 0.11, 0.07, 0.05, 0.04, 0.02] as const;
+
+export const FONT_SERIF =
+  '"Noto Serif KR", "Batang", "AppleMyungjo", Georgia, "Times New Roman", serif';
 export const FONT_SANS =
   '"Pretendard Variable", Pretendard, -apple-system, BlinkMacSystemFont, system-ui, "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", sans-serif';
 export const FONT_MONO = '"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
@@ -45,15 +59,13 @@ export const MAX_STEPS_PER_FRAME = 10;
 /** 한 프레임에서 허용하는 최대 경과 시간(초). 저사양/소프트웨어 WebGL에서도 실시간 속도를 유지한다. */
 export const MAX_FRAME_DT = 1 / 12;
 
-/** 1분 = 60초 = 1,200알 (0.05초당 1알) — 1막 눈금·4막 게이트·5막 카드 바코드가 모두 이 값을 쓴다 */
+/** 1분 = 60초 = 1,200알 (0.05초당 1알) — 1막 표본, 4막 목 게이트, 표본 카드 바코드 통일 */
 export const GRAINS_PER_MINUTE = 1200;
 export const SECONDS_PER_GRAIN = 0.05;
 
-/**
- * 모래 반지름 범위 (물리 로컬 단위, 데스크톱 기준) — 고운 석영 규사.
- */
-export const GRAIN_R_MIN = 1.35;
-export const GRAIN_R_MAX = 1.95;
+/** 모래 반지름 범위 (물리 로컬 단위) — 3가지 입도(소/중/대) 건조 규사 */
+export const GRAIN_R_MIN = 1.32;
+export const GRAIN_R_MAX = 1.98;
 
 /** 알 수 표기: 1200 → '1,200' */
 export function fmtCount(n: number): string {
@@ -70,7 +82,7 @@ export function detectTier(): DeviceTier {
   const narrow = window.innerWidth < 760;
   return {
     mobile: coarse || narrow,
-    dpr: Math.min(window.devicePixelRatio || 1, 1.5),
+    dpr: Math.min(window.devicePixelRatio || 1, coarse || narrow ? 1.5 : 2),
   };
 }
 
