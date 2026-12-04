@@ -122,7 +122,7 @@ export class World3D {
         });
         renderer.setClearColor(0x000000, 0);
         renderer.toneMapping = THREE.ACESFilmicToneMapping;
-        renderer.toneMappingExposure = 1.02;
+        renderer.toneMappingExposure = 1.08;
         renderer.outputColorSpace = THREE.SRGBColorSpace;
         renderer.shadowMap.enabled = false;
         renderer.info.autoReset = false;
@@ -142,17 +142,24 @@ export class World3D {
         baseCam.lookAt(0, BASE_LOOK_Y, 0);
         this.baseCam = baseCam;
 
-        // 절차적 수장고 환경맵 & 비발광 PBR 재질 라이브러리
+        // 절차적 고대비 스튜디오 소프트박스 환경맵 & 1024px 비발광 PBR 재질 라이브러리
         const mats = createMaterialLibrary(renderer);
         scene.environment = mats.envMap;
         this.mats = mats;
 
-        // 조명: 왼쪽 위 45° 따뜻한 자연 사광 1개 + 반대편 부드러운 저광도 반사광(HemisphereLight)
-        const keyLight = new THREE.DirectionalLight('#FFF3E0', 2.45);
-        keyLight.position.set(-7.2, 9.2, 6.4);
+        // 건축 스튜디오 3점 조명 (블룸·보케·발광 0):
+        // 1) 좌상단 45° 소프트박스 주 광원 (모래 언덕 능선·황동 챔퍼·호두나무 결 강조)
+        const keyLight = new THREE.DirectionalLight('#FFF6E8', 2.65);
+        keyLight.position.set(-6.8, 9.0, 6.8);
         scene.add(keyLight);
 
-        const hemiLight = new THREE.HemisphereLight('#F2ECE1', '#3B332A', 0.78);
+        // 2) 우측 후방 실버 림 라이트 (어두운 현무암·호두나무·유리 외곽을 배경에서 선명히 분리)
+        const rimLight = new THREE.DirectionalLight('#F2EFE9', 1.18);
+        rimLight.position.set(7.6, 4.4, -4.6);
+        scene.add(rimLight);
+
+        // 3) 절제된 스튜디오 환경 바운스 (작업대 석회지 반사광으로 4막 상부 모래 밑면·3막 유리 접시 하부 음영을 부드럽게 받쳐 줌)
+        const hemiLight = new THREE.HemisphereLight('#F2ECE1', '#6A5B49', 0.82);
         scene.add(hemiLight);
 
         // WebGL 컨텍스트 손실·복구 안전 처리 (INVALID_OPERATION 0건 + 환경맵/재질 완전 복구)

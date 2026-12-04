@@ -1,15 +1,21 @@
-// 3막 3D 뷰 · 정면 대칭 천칭 저울 — "하루에 흘려보낸 시간의 무게."
-// 산화 황동(#806344), 무광 현무암 좌대(#2B2824), 투명 붕규산 유리 접시로 만든 수장고 아포세카리 천칭 저울.
-// 오른쪽 유리 접시에는 선택한 시간 분량의 건조 규사 모래가 물리적으로 쏟아져 쌓이고,
-// 왼쪽 유리 접시에는 무광 흑석·황동 분 단위 추가 물리적으로 착지·적층되어 실제 토크(BalanceBeam)로 저울대가 기운다.
+// 3막 3D 뷰 · 박물관 정밀 산화 황동·호두나무 아포세카리 천칭 저울 — "하루에 흘려보낸 시간의 무게."
+// 3단 호두나무·황동 받침대(3개 수평 발판), 선반 가공 테이퍼드 황동 기둥·나이프 엣지 받침점·각도 눈금 호,
+// 다이아몬드 단면 조각 황동 저울대, 이중벽 붕규산 유리 접시 & 3가닥 현수 막대,
+// 왼쪽 선반 가공 흑석·황동 실험실 분동(10·15·20·30·45분 각인)과 오른쪽 하이브리드 3D 모래 원뿔 + 낙하 물리 입자.
 
 import * as THREE from 'three';
-import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { GRAIN_R_MAX, GRAIN_R_MIN } from '../core/config';
 import { clamp, rand, TAU } from '../core/util';
 import { BalanceBeam } from '../physics/balance';
 import { FLAG_COUNTED, FLAG_FADING, GrainSystem, randomGrain } from '../physics/grains';
 import { makeSegment, setSegment, type Segment } from '../physics/segment';
+import {
+  buildLatheFromPairs,
+  createDiamondBalanceBeam,
+  createRodBetween,
+  mergeNormalized,
+  placeGeo,
+} from './geometryUtils';
 import { createContactShadow, createWeightBlockTexture, type MaterialLibrary } from './materials';
 import { createSandInstancedMesh, writeSandInstance } from './sandMesh';
 import { drawHudBox } from './act1View';
@@ -90,12 +96,16 @@ const CY = PHYS_H / 2;
 const PX_TO_3D = 0.0108;
 
 const PIVOT_Y = 122;
-const HALF_ARM = 192;
+const HALF_ARM = 190;
 const STRING_LEN = 112;
 const BOWL_HW = 88;
 const BOWL_DEPTH = 42;
-const BASE_Y = 396;
+const BASE_Y = 394;
 const BOWL_SEGS = 14;
+
+// 오른쪽 유리 접시 하이브리드 3D 모래 원뿔 해상도
+const PAN_SAND_SEGS = 48;
+const PAN_SAND_RINGS = 12;
 
 interface WeightBlock3D {
   def: ValueDef;
@@ -109,16 +119,16 @@ interface WeightBlock3D {
   state: 'falling' | 'landed' | 'leaving';
   alpha: number;
   group: THREE.Group;
-  frontMat: THREE.MeshStandardMaterial;
+  bandMat: THREE.MeshStandardMaterial;
   tex: THREE.CanvasTexture;
 }
 
 export class Act3View implements ActView {
   readonly id = 3;
   readonly root = new THREE.Group();
-  // 양쪽 유리 접시 외곽까지 넉넉하게 포함 → 1440×900 · 390×844 · 동적 리사이즈 시 0px 잘림 보장
-  readonly boundsW = 6.85;
-  readonly boundsH = 4.9;
+  // 양쪽 유리 접시·황동 조임 나사·받침대까지 넉넉히 포함 → 1440×900 · 390×844 · 동적 리사이즈 0px 잘림 보장
+  readonly boundsW = 7.05;
+  readonly boundsH = 5.05;
   visible = false;
   reduced = false;
 
@@ -133,6 +143,9 @@ export class Act3View implements ActView {
   private readonly weightsGroup = new THREE.Group();
   private readonly spoutGroup = new THREE.Group();
   private readonly instanced: THREE.InstancedMesh;
+  private readonly panSandGeo: THREE.BufferGeometry;
+  private readonly panSandMesh: THREE.Mesh;
+  private smoothPanFill = 0;
   private shadowTex!: THREE.CanvasTexture;
   private shadowMat!: THREE.MeshBasicMaterial;
 
@@ -156,7 +169,7 @@ export class Act3View implements ActView {
   private lastReported = '';
   private initialized = false;
   private yaw = 0;
-  private pitch = 0.04;
+  private pitch = 0.05;
 
   onChange: (() => void) | null = null;
 
@@ -208,6 +221,13 @@ export class Act3View implements ActView {
     this.buildBeam();
     this.buildPan(this.leftPanGroup);
     this.buildPan(this.rightPanGroup);
+
+    // 오른쪽 유리 접시 내부 하이브리드 3D 모래 원뿔 볼륨
+    const { geo, mesh } = this.createPanSandVolume();
+    this.panSandGeo = geo;
+    this.panSandMesh = mesh;
+    this.rightPanGroup.add(mesh);
+
     this.leftPanGroup.add(this.weightsGroup);
     this.rig.add(this.leftPanGroup);
     this.rig.add(this.rightPanGroup);
@@ -227,156 +247,405 @@ export class Act3View implements ActView {
     return -(py - CY) * PX_TO_3D;
   }
 
+  /**
+   * 3단 계단형 호두나무·황동 받침대(3개 황동 수평 발판) +
+   * 선반 가공 테이퍼드 황동 중심 기둥 · 나이프 엣지 받침점 · 각도 눈금 호 · 피니얼.
+   */
   private buildColumnAndBase(): void {
     const baseY3 = this.pyTo3D(BASE_Y);
     const pivotY3 = this.pyTo3D(PIVOT_Y);
     const colH = pivotY3 - baseY3;
 
-    // 무광 현무암 원형 좌대 (#2B2824)
-    const basePlinth = new THREE.Mesh(new THREE.CylinderGeometry(1.0, 1.14, 0.2, 56), this.mats.basalt);
-    basePlinth.position.set(0, baseY3 - 0.1, 0);
-    this.rig.add(basePlinth);
+    const walnutParts: THREE.BufferGeometry[] = [];
+    const basaltParts: THREE.BufferGeometry[] = [];
+    const brassParts: THREE.BufferGeometry[] = [];
+    const brassDarkParts: THREE.BufferGeometry[] = [];
 
-    const baseRing = new THREE.Mesh(new THREE.TorusGeometry(1.01, 0.02, 12, 56), this.mats.brass);
-    baseRing.rotation.x = Math.PI / 2;
-    baseRing.position.set(0, baseY3, 0);
-    this.rig.add(baseRing);
+    // 1) 다단 계단형 원형 호두나무(Dark Walnut) 오지(Ogee) 받침대
+    const walnutPlinth = buildLatheFromPairs(
+      [
+        [1.16, -0.25],
+        [1.24, -0.22],
+        [1.24, -0.155],
+        [1.18, -0.135], // 1단 계단
+        [1.12, -0.11],
+        [1.10, -0.055], // 2단 곡면
+        [1.02, -0.025],
+        [0.98, 0.015],  // 3단 상면
+        [0.72, 0.015],  // 중앙 흑석 인레이 홈
+        [0.72, 0.002],
+        [0.01, 0.002],
+      ],
+      64,
+    );
+    walnutParts.push(placeGeo(walnutPlinth, 0, baseY3, 0));
 
-    const footCollar = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.5, 0.24, 36), this.mats.brassDark);
-    footCollar.position.set(0, baseY3 + 0.12, 0);
-    this.rig.add(footCollar);
+    // 중앙 연마 현무암 인레이 메달리온
+    basaltParts.push(placeGeo(new THREE.CylinderGeometry(0.71, 0.72, 0.028, 56), 0, baseY3 + 0.008, 0));
 
-    // 산화 황동 중앙 기둥
-    const column = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.135, colH, 32), this.mats.brass);
-    column.position.set(0, baseY3 + colH * 0.5, 0);
-    this.rig.add(column);
+    // 호두나무 받침대 둘레 황동 베젤 링 + 상단 인레이 림
+    brassParts.push(
+      placeGeo(new THREE.TorusGeometry(1.13, 0.02, 14, 64), 0, baseY3 - 0.128, 0, Math.PI / 2),
+      placeGeo(new THREE.TorusGeometry(0.72, 0.014, 12, 56), 0, baseY3 + 0.02, 0, Math.PI / 2),
+    );
 
-    for (const frac of [0.24, 0.58, 0.86]) {
-      const ring = new THREE.Mesh(new THREE.TorusGeometry(0.125 - frac * 0.028, 0.018, 12, 32), this.mats.brassDark);
-      ring.rotation.x = Math.PI / 2;
-      ring.position.set(0, baseY3 + colH * frac, 0);
-      this.rig.add(ring);
+    // 3개의 선반 가공 황동 수평 조절 발판 (Leveling Feet, 120° 배치)
+    const footProfile: ReadonlyArray<readonly [number, number]> = [
+      [0.125, -0.11],
+      [0.138, -0.088],
+      [0.085, -0.055],
+      [0.115, -0.022],
+      [0.145, 0.0],
+    ];
+    for (let k = 0; k < 3; k++) {
+      const a = (k / 3) * TAU + Math.PI / 6;
+      const fx = Math.cos(a) * 0.98;
+      const fz = Math.sin(a) * 0.98;
+      brassParts.push(placeGeo(buildLatheFromPairs(footProfile, 28), fx, baseY3 - 0.24, fz));
+      brassDarkParts.push(placeGeo(new THREE.CylinderGeometry(0.12, 0.12, 0.016, 24), fx, baseY3 - 0.355, fz));
     }
 
-    // 받침점 요크 & 피니얼
-    const yoke = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.105, 0.2, 24), this.mats.brassDark);
-    yoke.position.set(0, pivotY3 - 0.05, 0);
-    this.rig.add(yoke);
+    // 2) 선반 가공 테이퍼드 황동 중심 기둥 (기저 칼라 → 마디 링 → 테이퍼 샤프트 → 상단 캐피털)
+    const colProfile: ReadonlyArray<readonly [number, number]> = [
+      [0.52, 0.02],
+      [0.49, 0.055],
+      [0.39, 0.095],
+      [0.32, 0.145],
+      [0.24, 0.21],
+      [0.195, 0.255],
+      [0.225, 0.285], // 하단 마디 비드
+      [0.165, 0.325],
+      [0.145, colH * 0.38],
+      [0.172, colH * 0.41], // 중간 장식 마디 링
+      [0.135, colH * 0.44],
+      [0.112, colH * 0.72],
+      [0.138, colH * 0.75], // 상단 칼라 비드
+      [0.098, colH * 0.79],
+      [0.092, colH * 0.9],
+      [0.145, colH * 0.95], // 받침점 요크 하부 플레어
+      [0.132, colH * 0.99],
+    ];
+    brassParts.push(placeGeo(buildLatheFromPairs(colProfile, 64), 0, baseY3, 0));
 
-    const finial = new THREE.Mesh(new THREE.OctahedronGeometry(0.09, 1), this.mats.brass);
-    finial.scale.set(0.8, 1.35, 0.8);
-    finial.position.set(0, pivotY3 + 0.44, 0);
-    this.rig.add(finial);
+    // 기둥 강조용 어두운 산화 황동 링 홈
+    for (const frac of [0.11, 0.41, 0.75]) {
+      const r = frac < 0.2 ? 0.232 : frac < 0.5 ? 0.174 : 0.14;
+      brassDarkParts.push(placeGeo(new THREE.TorusGeometry(r, 0.012, 10, 40), 0, baseY3 + colH * frac, 0, Math.PI / 2));
+    }
 
-    // 비발광 산화 황동 각도 눈금 아크 & 11개 눈금 틱 (InstancedMesh 1개)
-    const arcR = 0.58;
-    const arcGeo = new THREE.TorusGeometry(arcR, 0.012, 10, 44, Math.PI * 0.52);
-    const arc = new THREE.Mesh(arcGeo, this.mats.brass);
-    arc.position.set(0, pivotY3, -0.055);
-    arc.rotation.z = Math.PI * 0.24;
-    this.rig.add(arc);
+    // 3) 중앙 나이프 엣지 받침점 요크(Knife-Edge Stirrup) + 상단 피니얼 장식
+    for (const sz of [-0.095, 0.095]) {
+      // 전·후방 받침점 측벽(치크)
+      brassDarkParts.push(placeGeo(new THREE.BoxGeometry(0.16, 0.26, 0.036), 0, pivotY3 + 0.05, sz));
+      brassParts.push(placeGeo(new THREE.CylinderGeometry(0.08, 0.08, 0.038, 24), 0, pivotY3 + 0.18, sz, Math.PI / 2));
+    }
+    // 상단 연결 브리지 + 선반 가공 클래식 피니얼 첨탑
+    brassDarkParts.push(placeGeo(new THREE.BoxGeometry(0.12, 0.045, 0.22), 0, pivotY3 + 0.26, 0));
+    const finial = buildLatheFromPairs(
+      [
+        [0.082, 0.0],
+        [0.096, 0.025],
+        [0.052, 0.055],
+        [0.072, 0.11],
+        [0.045, 0.18],
+        [0.018, 0.26],
+        [0.004, 0.3],
+      ],
+      32,
+    );
+    brassParts.push(placeGeo(finial, 0, pivotY3 + 0.28, 0));
 
-    const dialTickGeo = new THREE.BoxGeometry(0.013, 0.052, 0.014);
-    const dialTicks = new THREE.InstancedMesh(dialTickGeo, this.mats.brassDark, 11);
+    // 4) 정밀 각도 눈금 황동 호(Engraved Degree Arc) + 하부 지지 스트럿
+    const arcR = 0.62;
+    const arcGeo = new THREE.TorusGeometry(arcR, 0.018, 12, 56, Math.PI * 0.56);
+    arcGeo.scale(1, 1, 0.55); // 납작한 아치 눈금판 단면
+    brassParts.push(placeGeo(arcGeo, 0, pivotY3, -0.068, 0, 0, Math.PI * 0.22));
+
+    const innerArc = new THREE.TorusGeometry(arcR - 0.045, 0.008, 10, 48, Math.PI * 0.54);
+    brassDarkParts.push(placeGeo(innerArc, 0, pivotY3, -0.068, 0, 0, Math.PI * 0.23));
+
+    // 눈금 호 양끝을 중앙 기둥에 연결하는 얇은 황동 지지대
+    for (const side of [-1, 1]) {
+      const aEnd = Math.PI * 0.5 + side * Math.PI * 0.26;
+      const pArc = new THREE.Vector3(Math.cos(aEnd) * (arcR - 0.02), pivotY3 + Math.sin(aEnd) * (arcR - 0.02), -0.068);
+      const pHub = new THREE.Vector3(side * 0.07, pivotY3 + 0.2, -0.068);
+      brassDarkParts.push(createRodBetween(pHub, pArc, 0.011, 0.011, 10));
+    }
+
+    // 15개 정밀 각도 눈금 틱 (InstancedMesh 1회 드로우콜)
+    const dialTickGeo = new THREE.BoxGeometry(0.012, 0.052, 0.014);
+    const dialTicks = new THREE.InstancedMesh(dialTickGeo, this.mats.brassDark, 15);
     const tmp = new THREE.Object3D();
-    for (let k = 0; k < 11; k++) {
-      const a = Math.PI * 0.25 + (k / 10) * Math.PI * 0.5;
-      const major = k === 5 || k === 0 || k === 10;
-      tmp.position.set(Math.cos(a) * arcR, pivotY3 + Math.sin(a) * arcR, -0.05);
+    for (let k = 0; k < 15; k++) {
+      const a = Math.PI * 0.24 + (k / 14) * Math.PI * 0.52;
+      const isCenter = k === 7;
+      const isMajor = isCenter || k === 0 || k === 14 || k === 3 || k === 11;
+      tmp.position.set(Math.cos(a) * (arcR - 0.012), pivotY3 + Math.sin(a) * (arcR - 0.012), -0.062);
       tmp.rotation.set(0, 0, a - Math.PI / 2);
-      tmp.scale.set(major ? 1.35 : 0.9, major ? 1.5 : 1.0, 1);
+      tmp.scale.set(isCenter ? 1.55 : isMajor ? 1.2 : 0.85, isCenter ? 1.7 : isMajor ? 1.35 : 0.9, 1);
       tmp.updateMatrix();
       dialTicks.setMatrixAt(k, tmp.matrix);
     }
     dialTicks.instanceMatrix.needsUpdate = true;
     this.rig.add(dialTicks);
 
+    // 동일 재질 파츠 병합 → 정적 기둥·받침대 전체를 단 4회 드로우콜로 렌더!
+    this.rig.add(new THREE.Mesh(mergeNormalized(walnutParts), this.mats.walnut));
+    this.rig.add(new THREE.Mesh(mergeNormalized(basaltParts), this.mats.basaltInlay));
+    this.rig.add(new THREE.Mesh(mergeNormalized(brassParts), this.mats.brass));
+    this.rig.add(new THREE.Mesh(mergeNormalized(brassDarkParts), this.mats.brassDark));
+
     // 좌대 아래 작업대 접촉 그림자
-    const shadow = createContactShadow(2.25, 1.45, 0.26, false);
-    shadow.mesh.position.set(0.08, baseY3 - 0.22, 0.04);
+    const shadow = createContactShadow(2.35, 1.48, 0.3, false);
+    shadow.mesh.position.set(0.08, baseY3 - 0.365, 0.04);
     this.shadowTex = shadow.texture;
     this.shadowMat = shadow.material;
     this.rig.add(shadow.mesh);
   }
 
+  /**
+   * 다이아몬드 단면 조각 황동 저울대(Balance Beam) + 양끝 고리 요크 & 널링 미세 균형 나사 +
+   * 흔들리는 정밀 포인터 바늘.
+   */
   private buildBeam(): void {
     const pivotY3 = this.pyTo3D(PIVOT_Y);
     const armLen = HALF_ARM * PX_TO_3D;
     this.beamGroup.position.set(0, pivotY3, 0);
 
-    for (const side of [-1, 1]) {
-      const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.058, armLen, 20), this.mats.brass);
-      arm.rotation.z = side * (Math.PI / 2);
-      arm.position.set(side * armLen * 0.5, 0, 0);
-      this.beamGroup.add(arm);
+    const brassParts: THREE.BufferGeometry[] = [];
+    const brassDarkParts: THREE.BufferGeometry[] = [];
+    const knurlParts: THREE.BufferGeometry[] = [];
 
-      const cap = new THREE.Mesh(new THREE.TorusGeometry(0.052, 0.015, 10, 24), this.mats.brassDark);
-      cap.position.set(side * armLen, -0.038, 0);
-      this.beamGroup.add(cap);
+    // 1) 다이아몬드 단면 테이퍼드 조각 황동 빔 본체
+    brassParts.push(createDiamondBalanceBeam(armLen));
+
+    // 중앙 나이프 엣지 허브 칼라 & 장식 링
+    brassParts.push(
+      placeGeo(new THREE.CylinderGeometry(0.112, 0.112, 0.145, 32), 0, 0.015, 0, Math.PI / 2),
+      placeGeo(new THREE.TorusGeometry(0.114, 0.016, 12, 32), 0, 0.015, 0.072),
+      placeGeo(new THREE.TorusGeometry(0.114, 0.016, 12, 32), 0, 0.015, -0.072),
+    );
+    brassDarkParts.push(placeGeo(new THREE.CylinderGeometry(0.052, 0.052, 0.21, 20), 0, 0.015, 0, Math.PI / 2));
+
+    // 2) 양끝 스완넥 칼라 · 고리형 요크(Yoke) · 정밀 균형 조절 널링 나사
+    for (const side of [-1, 1]) {
+      const tipX = side * armLen;
+      brassParts.push(
+        placeGeo(new THREE.CylinderGeometry(0.046, 0.046, 0.08, 24), tipX, 0.0, 0, 0, 0, Math.PI / 2),
+        placeGeo(new THREE.TorusGeometry(0.056, 0.016, 12, 28), tipX, -0.046, 0),
+      );
+      brassDarkParts.push(
+        placeGeo(new THREE.CylinderGeometry(0.016, 0.016, 0.12, 12), tipX + side * 0.06, 0.0, 0, 0, 0, Math.PI / 2),
+      );
+      knurlParts.push(
+        placeGeo(new THREE.CylinderGeometry(0.036, 0.036, 0.042, 24), tipX + side * 0.11, 0.0, 0, 0, 0, Math.PI / 2),
+      );
     }
 
-    const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, 0.18, 24), this.mats.brass);
-    hub.rotation.x = Math.PI / 2;
-    this.beamGroup.add(hub);
+    // 3) 정밀 다이아몬드 포인터 바늘 + 하부 카운터웨이트
+    brassDarkParts.push(
+      placeGeo(new THREE.ConeGeometry(0.022, 0.56, 4), 0, 0.31, -0.032),
+      placeGeo(new THREE.ConeGeometry(0.022, 0.14, 4), 0, -0.04, -0.032, Math.PI),
+    );
 
-    // 비발광 산화 황동 지시 바늘
-    const needle = new THREE.Mesh(new THREE.ConeGeometry(0.019, 0.5, 12), this.mats.brassDark);
-    needle.position.set(0, 0.28, -0.025);
-    this.beamGroup.add(needle);
-
+    this.beamGroup.add(new THREE.Mesh(mergeNormalized(brassParts), this.mats.brass));
+    this.beamGroup.add(new THREE.Mesh(mergeNormalized(brassDarkParts), this.mats.brassDark));
+    this.beamGroup.add(new THREE.Mesh(mergeNormalized(knurlParts), this.mats.brassKnurled));
     this.rig.add(this.beamGroup);
   }
 
+  /**
+   * 이중벽 붕규산 유리 접시 + 계단형 황동 림 링 + 3가닥 정밀 현수 막대 + 상단 고리.
+   */
   private buildPan(group: THREE.Group): void {
     const bowlR = BOWL_HW * PX_TO_3D;
     const bowlD = BOWL_DEPTH * PX_TO_3D;
     const strLen = STRING_LEN * PX_TO_3D;
 
-    const pts: THREE.Vector2[] = [];
-    const steps = 20;
+    // 1) 이중벽 붕규산 유리 접시 (64분할 부드러운 곡면 + 롤드 립)
+    const outerPts: THREE.Vector2[] = [];
+    const steps = 26;
     for (let k = 0; k <= steps; k++) {
       const a = (Math.PI / 2) * (k / steps);
       const r = Math.sin(a) * bowlR;
       const y = -Math.cos(a) * bowlD;
-      pts.push(new THREE.Vector2(Math.max(0.005, r), y));
+      outerPts.push(new THREE.Vector2(Math.max(0.004, r), y));
     }
-    const bowlGeo = new THREE.LatheGeometry(pts, 48);
+    // 유리 접시 상단 미세 롤드 림
+    outerPts.push(new THREE.Vector2(bowlR + 0.02, 0.015));
+    const outerGeo = new THREE.LatheGeometry(outerPts, 64);
 
-    const glassBowl = new THREE.Mesh(bowlGeo, this.mats.glass);
-    glassBowl.renderOrder = 3;
-    group.add(glassBowl);
+    const innerPts = outerPts.slice(0, outerPts.length - 1).map(
+      (p) => new THREE.Vector2(Math.max(0.003, p.x * 0.962), p.y + 0.024),
+    );
+    const innerGeo = new THREE.LatheGeometry(innerPts, 64);
 
-    const glassEdge = new THREE.Mesh(bowlGeo, this.mats.glassEdge);
-    glassEdge.scale.set(1.004, 1.004, 1.004);
+    const glassOuter = new THREE.Mesh(outerGeo, this.mats.glass);
+    glassOuter.renderOrder = 3;
+    group.add(glassOuter);
+
+    const glassInner = new THREE.Mesh(innerGeo, this.mats.glassInner);
+    glassInner.renderOrder = 2;
+    group.add(glassInner);
+
+    const glassEdge = new THREE.Mesh(outerGeo, this.mats.glassEdge);
+    glassEdge.scale.set(1.004, 1.002, 1.004);
     glassEdge.renderOrder = 4;
     group.add(glassEdge);
 
-    // 산화 황동 상단 테두리 링
-    const rim = new THREE.Mesh(new THREE.TorusGeometry(bowlR, 0.022, 12, 56), this.mats.brass);
-    rim.rotation.x = Math.PI / 2;
-    group.add(rim);
+    // 2) 황동 림 베젤 링 · 바닥 메달리온 · 3가닥 현수 막대 & 턴버클 · 상단 현수 고리 (mergeGeometries 병합)
+    const brassParts: THREE.BufferGeometry[] = [];
+    const brassDarkParts: THREE.BufferGeometry[] = [];
 
-    // 접시 바닥 산화 황동 받침 메달리온
-    const bottomCap = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.13, 0.036, 24), this.mats.brassDark);
-    bottomCap.position.y = -bowlD - 0.01;
-    group.add(bottomCap);
+    // 상단 계단형 브러시드 황동 림 링
+    const rimProfile: ReadonlyArray<readonly [number, number]> = [
+      [bowlR - 0.015, -0.022],
+      [bowlR + 0.028, -0.022],
+      [bowlR + 0.036, 0.0],
+      [bowlR + 0.028, 0.026],
+      [bowlR - 0.012, 0.026],
+    ];
+    brassParts.push(buildLatheFromPairs(rimProfile, 64));
 
-    // 3개의 가느다란 산화 황동 현수 막대
-    const rodTop = new THREE.Vector3(0, strLen, 0);
+    // 접시 바닥 선반 가공 황동 받침 메달리온 + 피니얼 꼭지
+    const bottomCap = buildLatheFromPairs(
+      [
+        [0.004, -bowlD - 0.085],
+        [0.036, -bowlD - 0.062],
+        [0.058, -bowlD - 0.035],
+        [0.165, -bowlD - 0.025],
+        [0.195, -bowlD + 0.004],
+      ],
+      36,
+    );
+    brassDarkParts.push(bottomCap);
+
+    // 3가닥 정밀 현수 막대 + 중간 장식 비드 + 림 아일릿 고리
+    const rodTop = new THREE.Vector3(0, strLen - 0.04, 0);
     for (let k = 0; k < 3; k++) {
       const ang = (k / 3) * TAU + Math.PI / 6;
-      const rodBot = new THREE.Vector3(Math.cos(ang) * bowlR * 0.96, 0.01, Math.sin(ang) * bowlR * 0.96);
-      const dir = new THREE.Vector3().subVectors(rodTop, rodBot);
-      const len = dir.length();
-      const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.01, 0.01, len, 8), this.mats.brassDark);
-      rod.position.copy(rodBot).addScaledVector(dir, 0.5);
-      rod.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
-      group.add(rod);
+      const rx = Math.cos(ang) * (bowlR + 0.01);
+      const rz = Math.sin(ang) * (bowlR + 0.01);
+      const rodBot = new THREE.Vector3(rx, 0.026, rz);
+      brassDarkParts.push(createRodBetween(rodBot, rodTop, 0.011, 0.011, 10));
+
+      // 림 아일릿 & 중간 장식 턴버클 비드
+      brassParts.push(placeGeo(new THREE.TorusGeometry(0.026, 0.009, 8, 16), rx, 0.032, rz, 0, -ang));
+      const mid = new THREE.Vector3().lerpVectors(rodBot, rodTop, 0.52);
+      brassParts.push(placeGeo(new THREE.SphereGeometry(0.02, 12, 10), mid.x, mid.y, mid.z));
     }
 
-    const topHook = new THREE.Mesh(new THREE.SphereGeometry(0.036, 12, 12), this.mats.brass);
-    topHook.position.set(0, strLen, 0);
-    group.add(topHook);
+    // 상단 현수 결합 허브 + 걸이 고리
+    brassParts.push(
+      placeGeo(new THREE.CylinderGeometry(0.036, 0.046, 0.065, 20), 0, strLen - 0.035, 0),
+      placeGeo(new THREE.TorusGeometry(0.042, 0.013, 10, 24), 0, strLen + 0.025, 0),
+    );
+
+    group.add(new THREE.Mesh(mergeNormalized(brassParts), this.mats.brass));
+    group.add(new THREE.Mesh(mergeNormalized(brassDarkParts), this.mats.brassDark));
+  }
+
+  /** 오른쪽 유리 접시 안에 채워지는 하이브리드 3D 규사 원뿔 볼륨 생성 */
+  private createPanSandVolume(): { geo: THREE.BufferGeometry; mesh: THREE.Mesh } {
+    const segs = PAN_SAND_SEGS;
+    // 하단 곡면(PAN_SAND_RINGS+1) + 상단 32° 원뿔(PAN_SAND_RINGS)
+    const totalRings = PAN_SAND_RINGS + 1 + PAN_SAND_RINGS;
+    const vertCount = totalRings * (segs + 1);
+    const positions = new Float32Array(vertCount * 3);
+    const uvs = new Float32Array(vertCount * 2);
+    const indices: number[] = [];
+
+    for (let r = 0; r < totalRings; r++) {
+      const v = r / (totalRings - 1);
+      for (let s = 0; s <= segs; s++) {
+        const u = s / segs;
+        const idx = r * (segs + 1) + s;
+        uvs[idx * 2] = u * 2.5;
+        uvs[idx * 2 + 1] = v * 2.0;
+      }
+    }
+    for (let r = 0; r < totalRings - 1; r++) {
+      for (let s = 0; s < segs; s++) {
+        const a = r * (segs + 1) + s;
+        const b = a + 1;
+        const c = a + (segs + 1);
+        const d = c + 1;
+        // 외향 법선(T_r × T_s) 보장: 유리 접시 하부 곡면과 상단 32° 원뿔 모두 바깥을 향함
+        indices.push(a, c, b, b, c, d);
+      }
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+    geo.setIndex(indices);
+
+    const mesh = new THREE.Mesh(geo, this.mats.sandVolume);
+    mesh.renderOrder = 1;
+    mesh.visible = false;
+    return { geo, mesh };
+  }
+
+  /** 오른쪽 접시 모래 알 수(grainsInPan)에 연동해 32° 안식각 3D 모래 원뿔 볼륨을 갱신한다 */
+  private updatePanSandVolume(frameDt: number): void {
+    const inPan = this.grainsInPan();
+    // 1분(6알)부터 2시간 14분(804알)까지 자연스러운 체적 곡선(거듭제곱 0.42로 15분·47분·134분 차이가 분명함)
+    const targetFill = inPan > 1 ? clamp(Math.pow(inPan / 760, 0.42), 0.14, 1.0) : 0;
+    const k = Math.min(1, frameDt * 10);
+    this.smoothPanFill += (targetFill - this.smoothPanFill) * k;
+
+    if (this.smoothPanFill < 0.025) {
+      this.panSandMesh.visible = false;
+      return;
+    }
+    this.panSandMesh.visible = true;
+
+    const bowlR = BOWL_HW * PX_TO_3D * 0.94;
+    const bowlD = BOWL_DEPTH * PX_TO_3D;
+    // 현재 충전량에 따른 외곽 접시 접촉각 (0..PI/2)
+    const maxAngle = clamp(0.45 + this.smoothPanFill * (Math.PI * 0.5 - 0.5), 0.42, Math.PI * 0.5 - 0.04);
+    const rimR = Math.sin(maxAngle) * bowlR;
+    const rimY = -Math.cos(maxAngle) * bowlD + 0.03;
+    // 32° 안식각 원뿔 정점 높이
+    const coneH = rimR * Math.tan((32 * Math.PI) / 180) * (0.55 + 0.45 * this.smoothPanFill);
+    const peakY = rimY + coneH;
+
+    const pos = this.panSandGeo.getAttribute('position') as THREE.BufferAttribute;
+    const arr = pos.array as Float32Array;
+    const segs = PAN_SAND_SEGS;
+
+    let ringIdx = 0;
+    const writeRing = (radius: number, y: number, rippleAmp = 0) => {
+      for (let s = 0; s <= segs; s++) {
+        const a = (s / segs) * TAU;
+        const idx = ringIdx * (segs + 1) + s;
+        const rip = rippleAmp > 0 ? Math.sin(a * 5 + ringIdx * 1.1) * rippleAmp : 0;
+        arr[idx * 3] = Math.cos(a) * radius;
+        arr[idx * 3 + 1] = y + rip;
+        arr[idx * 3 + 2] = Math.sin(a) * radius;
+      }
+      ringIdx++;
+    };
+
+    // 1) 유리 접시 안쪽 곡면을 따라 밀착되는 하부 껍질
+    for (let r = 0; r <= PAN_SAND_RINGS; r++) {
+      const a = (r / PAN_SAND_RINGS) * maxAngle;
+      const rad = Math.max(0.004, Math.sin(a) * bowlR);
+      const y = -Math.cos(a) * bowlD + 0.03;
+      writeRing(rad, y);
+    }
+
+    // 2) 상단 32° 안식각 원뿔 표면 (외곽 → 정점으로 수렴, 미세하게 둥근 꼭대기)
+    for (let r = 1; r <= PAN_SAND_RINGS; r++) {
+      const t = r / PAN_SAND_RINGS; // 0(rim) -> 1(peak)
+      const rad = Math.max(0.004, rimR * (1 - t));
+      // 부드러운 원뿔 정점 곡률
+      const y = rimY + (peakY - rimY) * Math.pow(t, 0.88);
+      writeRing(rad, y, (1 - t) * 0.006);
+    }
+
+    pos.needsUpdate = true;
+    this.panSandGeo.computeVertexNormals();
   }
 
   private buildPourSpout(): void {
@@ -386,17 +655,17 @@ export class Act3View implements ActView {
 
     const postH = spoutY3 - (pivotY3 + 0.34);
     const rearPost = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.02, 0.024, Math.max(0.2, postH + 0.14), 14),
+      new THREE.CylinderGeometry(0.022, 0.026, Math.max(0.2, postH + 0.14), 16),
       this.mats.brassDark,
     );
     rearPost.position.set(0, pivotY3 + 0.34 + postH * 0.5, -0.18);
     this.spoutArmGroup.add(rearPost);
 
-    const elbow = new THREE.Mesh(new THREE.SphereGeometry(0.032, 12, 12), this.mats.brass);
+    const elbow = new THREE.Mesh(new THREE.SphereGeometry(0.038, 16, 12), this.mats.brass);
     elbow.position.set(0, spoutY3 + 0.1, -0.18);
     this.spoutArmGroup.add(elbow);
 
-    this.spoutArmBar = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 1, 12), this.mats.brass);
+    this.spoutArmBar = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 1, 14), this.mats.brass);
     this.spoutArmBar.rotation.z = Math.PI / 2;
     this.spoutArmBar.position.set(spoutX3 * 0.5, spoutY3 + 0.1, -0.18);
     this.spoutArmBar.scale.set(1, Math.max(0.2, Math.abs(spoutX3)), 1);
@@ -404,17 +673,33 @@ export class Act3View implements ActView {
 
     this.rig.add(this.spoutArmGroup);
 
+    // 선반 가공 소형 황동 투입 노즐 + 널링 링
     this.spoutGroup.position.set(spoutX3, spoutY3, 0);
-    const body = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.075, 0.28, 24), this.mats.brass);
-    this.spoutGroup.add(body);
-    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.135, 0.014, 10, 28), this.mats.brassDark);
-    ring.rotation.x = Math.PI / 2;
-    ring.position.y = 0.07;
-    this.spoutGroup.add(ring);
-    const bracket = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.2, 10), this.mats.brassDark);
-    bracket.rotation.x = Math.PI / 2;
-    bracket.position.set(0, 0.1, -0.1);
-    this.spoutGroup.add(bracket);
+    const nozzleGeo = buildLatheFromPairs(
+      [
+        [0.046, -0.14],
+        [0.068, -0.13],
+        [0.064, -0.105],
+        [0.115, 0.02],
+        [0.148, 0.065],
+        [0.148, 0.11],
+        [0.165, 0.13],
+        [0.165, 0.16],
+        [0.095, 0.16],
+      ],
+      40,
+    );
+    const spoutBrassParts = [
+      nozzleGeo,
+      placeGeo(new THREE.CylinderGeometry(0.018, 0.018, 0.2, 12), 0, 0.1, -0.1, Math.PI / 2),
+    ];
+    this.spoutGroup.add(new THREE.Mesh(mergeNormalized(spoutBrassParts), this.mats.brass));
+    this.spoutGroup.add(
+      new THREE.Mesh(
+        placeGeo(new THREE.CylinderGeometry(0.156, 0.156, 0.048, 36), 0, 0.088, 0),
+        this.mats.brassKnurled,
+      ),
+    );
     this.rig.add(this.spoutGroup);
   }
 
@@ -465,6 +750,9 @@ export class Act3View implements ActView {
     this.notifyIfChanged(true);
   }
 
+  /**
+   * 실험실 분동 스타일의 선반 가공 원통형 흑석·황동 분동(Calibrated Weight)을 생성해 왼쪽 접시에 올린다.
+   */
   toggleValue(id: string, on: boolean): void {
     if (on) {
       this.desiredIds.add(id);
@@ -475,39 +763,80 @@ export class Act3View implements ActView {
       }
       const def = VALUES.find((v) => v.id === id);
       if (!def) return;
-      const w = clamp(102 + def.minutes * 1.15, 112, 152);
-      const h = clamp(24 + def.minutes * 0.28, 28, 38);
+      const w = clamp(96 + def.minutes * 1.0, 104, 144);
+      const h = clamp(28 + def.minutes * 0.28, 32, 42);
       const tex = createWeightBlockTexture(def.short, def.minutes);
-      const frontMat = new THREE.MeshStandardMaterial({
+      const bandMat = new THREE.MeshStandardMaterial({
         map: tex,
-        roughness: 0.88,
-        metalness: 0.04,
+        roughness: 0.78,
+        metalness: 0.06,
         transparent: true,
         opacity: 1,
         envMap: this.mats.envMap,
-        envMapIntensity: 0.24,
+        envMapIntensity: 0.42,
       });
 
-      const w3 = w * PX_TO_3D;
+      const rTop = (w * 0.5) * PX_TO_3D * 0.86;
+      const rBot = rTop * 1.05;
       const h3 = h * PX_TO_3D;
-      const d3 = 0.42;
+      const bodyH = h3 * 0.76;
       const group = new THREE.Group();
 
-      // 무광 흑석(현무암) 분 단위 추 본체 + 산화 황동 상단 캡·손잡이
-      const body = new THREE.Mesh(new RoundedBoxGeometry(w3, h3, d3, 3, 0.025), this.mats.basalt);
-      group.add(body);
+      // 1) 원통형 연마 흑석 분동 몸체 (측면에 정면 각인 띠 랩핑: rotY = Math.PI 로 u=0.5 정면 정렬!)
+      const bandGeo = new THREE.CylinderGeometry(rTop, rBot, bodyH, 32, 1, true);
+      bandGeo.rotateY(Math.PI);
+      const bandMesh = new THREE.Mesh(bandGeo, bandMat);
+      bandMesh.position.y = -h3 * 0.06;
+      group.add(bandMesh);
 
-      const plate = new THREE.Mesh(new THREE.PlaneGeometry(w3 - 0.04, h3 - 0.04), frontMat);
-      plate.position.z = d3 * 0.5 + 0.004;
-      group.add(plate);
+      // 상·하단 흑석 마감 캡
+      const capGeo = new THREE.CylinderGeometry(rTop * 0.99, rBot * 0.99, bodyH * 0.98, 32);
+      const capMesh = new THREE.Mesh(capGeo, this.mats.basalt);
+      capMesh.position.y = -h3 * 0.06;
+      group.add(capMesh);
 
-      const topBar = new THREE.Mesh(new THREE.BoxGeometry(w3 - 0.04, 0.02, d3 + 0.008), this.mats.brass);
-      topBar.position.y = h3 * 0.5;
-      group.add(topBar);
-
-      const knob = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.032, 0.068, 16), this.mats.brass);
-      knob.position.y = h3 * 0.5 + 0.038;
-      group.add(knob);
+      // 2) 선반 가공 브러시드 황동 하단 베이스 링 + 상단 계단형 숄더 칼라 + 실험실 분동 손잡이 노브
+      const topY = bodyH * 0.5 - h3 * 0.06;
+      const botY = -bodyH * 0.5 - h3 * 0.06;
+      const brassWeightParts: THREE.BufferGeometry[] = [
+        // 하단 황동 베이스 림
+        placeGeo(
+          buildLatheFromPairs(
+            [
+              [rBot * 0.96, -0.028],
+              [rBot * 1.03, -0.02],
+              [rBot * 1.03, 0.008],
+              [rBot * 0.98, 0.015],
+            ],
+            36,
+          ),
+          0,
+          botY,
+          0,
+        ),
+        // 상단 계단형 황동 숄더 + 클래식 분동 손잡이 노브(Lifting Knob)
+        placeGeo(
+          buildLatheFromPairs(
+            [
+              [rTop * 1.02, -0.008],
+              [rTop * 1.02, 0.018],
+              [rTop * 0.92, 0.036],
+              [rTop * 0.72, 0.042],
+              [rTop * 0.24, 0.048],
+              [rTop * 0.14, 0.072], // 노브 잘록한 목
+              [rTop * 0.28, 0.105], // 둥근 손잡이 헤드
+              [rTop * 0.27, 0.128],
+              [rTop * 0.16, 0.146],
+              [0.005, 0.152],
+            ],
+            36,
+          ),
+          0,
+          topY,
+          0,
+        ),
+      ];
+      group.add(new THREE.Mesh(mergeNormalized(brassWeightParts), this.mats.brass));
 
       this.weightsGroup.add(group);
 
@@ -517,13 +846,13 @@ export class Act3View implements ActView {
         h,
         y: -66,
         vy: 0,
-        xOff: rand(-5, 5),
-        tilt: rand(-0.018, 0.018),
+        xOff: rand(-4, 4),
+        tilt: rand(-0.014, 0.014),
         rest: 0,
         state: 'falling',
         alpha: 1,
         group,
-        frontMat,
+        bandMat,
         tex,
       };
       this.blocks.push(block);
@@ -552,7 +881,7 @@ export class Act3View implements ActView {
   private removeBlock(b: WeightBlock3D): void {
     this.weightsGroup.remove(b.group);
     b.tex.dispose();
-    b.frontMat.dispose();
+    b.bandMat.dispose();
     b.group.traverse((obj) => {
       if (obj instanceof THREE.Mesh) obj.geometry.dispose();
     });
@@ -561,7 +890,7 @@ export class Act3View implements ActView {
   }
 
   private recomputeBlockStack(): void {
-    let yCursor = BOWL_DEPTH - 10;
+    let yCursor = BOWL_DEPTH - 8;
     for (const b of this.blocks) {
       if (b.state === 'leaving') continue;
       yCursor -= b.h;
@@ -573,8 +902,8 @@ export class Act3View implements ActView {
   refreshTextures(): void {
     for (const b of this.blocks) {
       const next = createWeightBlockTexture(b.def.short, b.def.minutes);
-      b.frontMat.map = next;
-      b.frontMat.needsUpdate = true;
+      b.bandMat.map = next;
+      b.bandMat.needsUpdate = true;
       b.tex.dispose();
       b.tex = next;
     }
@@ -597,6 +926,7 @@ export class Act3View implements ActView {
       if (idx >= 0) this.sys.flags[idx] |= FLAG_COUNTED;
     }
     for (let s = 0; s < 120; s++) this.sys.step(1 / 120);
+    this.smoothPanFill = clamp(Math.pow(target / 760, 0.42), 0.14, 1.0);
     this.notifyIfChanged(true);
   }
 
@@ -674,7 +1004,8 @@ export class Act3View implements ActView {
       while (this.pourAcc >= 1 && activeGrains < target && this.sys.count < this.sys.capacity) {
         this.pourAcc -= 1;
         const g = randomGrain(1, GRAIN_R_MIN, GRAIN_R_MAX);
-        this.sys.add(this.spoutX + rand(-3, 3), 56, g.r, g.c, rand(-4, 4), 60, dt);
+        // 정밀 황동 주둥이에서 가늘고 정교한 줄기로 오른쪽 접시 중앙에 수직 낙하
+        this.sys.add(this.spoutX + rand(-1.8, 1.8), 54, g.r, g.c, rand(-2, 2), 48, dt);
         activeGrains++;
       }
     }
@@ -769,7 +1100,7 @@ export class Act3View implements ActView {
 
   sync(_elapsed: number, frameDt: number, pointerNdcX: number, pointerNdcY: number): void {
     const targetYaw = this.reduced ? 0 : pointerNdcX * 0.06;
-    const targetPitch = this.reduced ? 0.04 : 0.04 + pointerNdcY * 0.03;
+    const targetPitch = this.reduced ? 0.05 : 0.055 + pointerNdcY * 0.03;
     const lerp = Math.min(1, frameDt * 5);
     this.yaw += (targetYaw - this.yaw) * lerp;
     this.pitch += (targetPitch - this.pitch) * lerp;
@@ -779,13 +1110,18 @@ export class Act3View implements ActView {
     this.leftPanGroup.position.set(this.pxTo3D(this.leftX), this.pyTo3D(this.leftY), 0);
     this.rightPanGroup.position.set(this.pxTo3D(this.rightX), this.pyTo3D(this.rightY), 0);
 
+    // 1) 오른쪽 유리 접시 하이브리드 3D 모래 원뿔 볼륨 동기화
+    this.updatePanSandVolume(frameDt);
+
+    // 2) 왼쪽 접시 선반 가공 실험실 분동 동기화
     for (const b of this.blocks) {
       b.group.position.set(b.xOff * PX_TO_3D, -(b.y + b.h * 0.5) * PX_TO_3D, 0);
       b.group.rotation.z = -b.tilt;
-      b.frontMat.opacity = clamp(b.alpha, 0, 1);
+      b.bandMat.opacity = clamp(b.alpha, 0, 1);
       b.group.scale.setScalar(0.85 + 0.15 * clamp(b.alpha, 0, 1));
     }
 
+    // 3) 물리 낙하·표면 규사 알갱이 InstancedMesh 동기화
     const n = this.sys.count;
     const X = this.sys.x;
     const Y = this.sys.y;
@@ -806,10 +1142,10 @@ export class Act3View implements ActView {
       const wy = -(yi - CY) * PX_TO_3D;
       const dx = xi - this.rightX;
       const inPan = F[i] & FLAG_COUNTED;
-      const avail = inPan ? Math.sqrt(Math.max(0, (BOWL_HW - 6) * (BOWL_HW - 6) - dx * dx)) * PX_TO_3D * 0.56 : 0.06;
-      const wz = ZS[i] * Math.min(avail, 0.52);
+      const avail = inPan ? Math.sqrt(Math.max(0, (BOWL_HW - 6) * (BOWL_HW - 6) - dx * dx)) * PX_TO_3D * 0.6 : 0.05;
+      const wz = ZS[i] * Math.min(avail, 0.56);
 
-      const s = R[i] * PX_TO_3D * 1.46;
+      const s = R[i] * PX_TO_3D * (inPan ? 1.08 : 1.24);
       const tone = C[i] & 15;
       writeSandInstance(
         matArr,
@@ -840,8 +1176,8 @@ export class Act3View implements ActView {
     this.shadowTex.needsUpdate = true;
     for (const b of this.blocks) {
       b.tex.needsUpdate = true;
-      b.frontMat.envMap = this.mats.envMap;
-      b.frontMat.needsUpdate = true;
+      b.bandMat.envMap = this.mats.envMap;
+      b.bandMat.needsUpdate = true;
     }
     this.instanced.instanceMatrix.needsUpdate = true;
     if (this.instanced.instanceColor) this.instanced.instanceColor.needsUpdate = true;
@@ -900,11 +1236,12 @@ export class Act3View implements ActView {
 
   dispose(): void {
     this.instanced.geometry.dispose();
+    this.panSandGeo.dispose();
     this.shadowTex.dispose();
     this.shadowMat.dispose();
     for (const b of [...this.blocks]) this.removeBlock(b);
     this.root.traverse((obj) => {
-      if (obj instanceof THREE.Mesh && obj !== this.instanced) {
+      if (obj instanceof THREE.Mesh && obj !== this.instanced && obj !== this.panSandMesh) {
         obj.geometry.dispose();
       }
     });

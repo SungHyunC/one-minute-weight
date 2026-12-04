@@ -1,7 +1,8 @@
-// 2막 3D 뷰 · 깔때기 목 측면 클로즈업 — "흘러야 할 시간이 막혔다."
-// 투명 붕규산 유리 깔때기 목 안에 5장의 무광 종이 띠(#DDD5C7 + 먹색 글씨 + 산화 적색 #8B3E32 인장 점)가
-// 엇갈려 끼어 건조한 규사 모래를 완전히 막고 있다 (초기 누수 0, 유량 0).
-// 종이 띠를 잡아 빼거나 탭·Space로 치우면, 마지막 띠가 빠지는 순간 모래가 유리 목을 통해 와르르 쏟아진다.
+// 2막 3D 뷰 · 실험실 이중벽 붕규산 유리 깔때기 & 황동 레토르트 링 클램프 & 한지 종이 띠 — "흘러야 할 시간이 막혔다."
+// 롤드 글라스 립·S자 어깨·비스듬히 커팅된 실험실 주둥이를 갖춘 수공예 이중벽 붕규산 유리 깔때기,
+// 우측 브러시드 황동 레토르트 링 클램프·스탠드 로드·널링 나사 노브,
+// 미세 곡률·두께·주름 음영이 살아있는 5장의 아카이벌 면지 띠,
+// 그리고 막혀 있을 때 유리 내벽에 빈틈없이 수북이 쌓였다가 띠를 빼면 와르르 쏟아지는 하이브리드 3D 모래 볼륨 + 물리 입자.
 
 import * as THREE from 'three';
 import { FONT_MONO, GRAIN_R_MAX, GRAIN_R_MIN } from '../core/config';
@@ -9,6 +10,12 @@ import { clamp, rand } from '../core/util';
 import { GrainSystem, randomGrain } from '../physics/grains';
 import { RigidBox, type BoxState } from '../physics/rigidBody';
 import { makeSegment, type Segment } from '../physics/segment';
+import {
+  buildLatheFromPairs,
+  createCurvedPaperStripGeometry,
+  mergeNormalized,
+  placeGeo,
+} from './geometryUtils';
 import { createPaperStripTexture, type MaterialLibrary } from './materials';
 import { createSandInstancedMesh, writeSandInstance } from './sandMesh';
 import { drawHudBox } from './act1View';
@@ -43,6 +50,11 @@ const TILTS = [0.042, -0.052, 0.036, -0.044, 0.048];
 const FLOW_WINDOW = 0.5;
 const FLOW_BINS = 60;
 
+// 하이브리드 3D 깔때기 모래 볼륨 해상도
+const SAND_SEGS = 48;
+const SAND_WALL_RINGS = 10;
+const SAND_TOP_RINGS = 8;
+
 interface PaperStrip3D {
   def: NoticeDef;
   index: number;
@@ -71,8 +83,8 @@ interface PaperStrip3D {
 export class Act2View implements ActView {
   readonly id = 2;
   readonly root = new THREE.Group();
-  readonly boundsW = 5.65;
-  readonly boundsH = 5.15;
+  readonly boundsW = 6.2;
+  readonly boundsH = 5.35;
   visible = false;
   reduced = false;
 
@@ -81,6 +93,13 @@ export class Act2View implements ActView {
   private readonly rig = new THREE.Group();
   private readonly instanced: THREE.InstancedMesh;
   private readonly cornerVec = new THREE.Vector3();
+
+  // 하이브리드 3D 모래 볼륨 (종이 띠 위에 수북이 막힌 규사층)
+  private readonly sandVolGeo: THREE.BufferGeometry;
+  private readonly sandVolMesh: THREE.Mesh;
+  private smoothTopPy = 115;
+  private smoothBotPy = 240;
+  private smoothFill = 0;
 
   private readonly cap: number;
   private readonly prefillCount: number;
@@ -105,7 +124,7 @@ export class Act2View implements ActView {
   private carryAcc = 0;
   private initialized = false;
   private yaw = 0;
-  private pitch = 0.03;
+  private pitch = 0.05;
   private corners: number[] = [];
 
   onChange: ((remaining: number, clearedIndex: number) => void) | null = null;
@@ -128,15 +147,23 @@ export class Act2View implements ActView {
     this.sys.segments.push(...this.funnelSegs);
     this.sys.configureGrid(-40, -20, PHYS_W + 40, PHYS_H + 60, GRAIN_R_MAX);
 
+    // 우측 스탠드 로드를 포함해 전체 조형물이 슬롯 중앙에 균형 있게 놓이도록 미세 좌측 보정
+    this.rig.position.x = -0.14;
     this.root.add(this.rig);
 
-    // 1) 투명 붕규산 유리 깔때기 (측면 클로즈업, 단일 패스 유리 + 선명한 사광 하이라이트 1줄)
-    this.buildFunnelMesh();
+    // 1) 수공예 이중벽 붕규산 유리 깔때기 + 우측 황동 레토르트 링 클램프 & 스탠드 로드
+    this.buildLabFunnelAndStand();
 
-    // 2) 깔때기 목에 엇갈려 끼어 있는 5장의 무광 종이 띠
+    // 2) 하이브리드 3D 모래 볼륨 (유리 내벽 밀착, 막힘/쏟아짐 실시간 동기화)
+    const { geo, mesh } = this.createFunnelSandVolume();
+    this.sandVolGeo = geo;
+    this.sandVolMesh = mesh;
+    this.rig.add(mesh);
+
+    // 3) 깔때기 목에 엇갈려 끼어 있는 5장의 곡률 아카이벌 면지 띠
     this.buildPaperStrips();
 
-    // 3) 비발광 천연 건조 규사 InstancedMesh
+    // 4) 비발광 천연 건조 규사 InstancedMesh
     this.instanced = createSandInstancedMesh(mats.sand, this.sys.capacity);
     this.rig.add(this.instanced);
   }
@@ -156,64 +183,339 @@ export class Act2View implements ActView {
     return TOP_HALF + (NECK_HALF - TOP_HALF) * t;
   }
 
-  private buildFunnelMesh(): void {
-    const pts: THREE.Vector2[] = [];
+  /**
+   * 수공예 이중벽 붕규산 유리 깔때기 (롤드 글라스 립 · S자 곡선 어깨 · 비스듬한 실험실 주둥이)
+   * + 브러시드 황동 레토르트 링 클램프 · 우측 스탠드 로드 · 널링 나사 노브.
+   */
+  private buildLabFunnelAndStand(): void {
     const yTop = this.pyTo3D(TOP_Y);
     const yNeck = this.pyTo3D(NECK_Y);
     const ySpout = this.pyTo3D(SPOUT_END_Y);
-    const rTop = TOP_HALF * PX_TO_3D + 0.06;
-    const rNeck = NECK_HALF * PX_TO_3D + 0.05;
+    const rTop = TOP_HALF * PX_TO_3D + 0.065;
+    const rNeck = NECK_HALF * PX_TO_3D + 0.048;
 
-    pts.push(new THREE.Vector2(rNeck, ySpout));
-    pts.push(new THREE.Vector2(rNeck, yNeck - 0.06));
-    const steps = 28;
-    for (let k = 0; k <= steps; k++) {
-      const t = k / steps;
-      const y = yNeck + (yTop - yNeck) * t;
-      const r = rNeck + (rTop - rNeck) * Math.pow(t, 0.96);
-      pts.push(new THREE.Vector2(r, y));
+    // 1) 외벽 64분할 수공예 유리 프로파일 (주둥이 → 목 보강 비드 → S자 어깨 → 롤드 글라스 립)
+    const outerPts: THREE.Vector2[] = [];
+    // 하단 주둥이 (미세 테이퍼)
+    outerPts.push(new THREE.Vector2(rNeck * 0.94, ySpout));
+    outerPts.push(new THREE.Vector2(rNeck * 0.98, ySpout + 0.22));
+    outerPts.push(new THREE.Vector2(rNeck * 1.04, yNeck - 0.12));
+    // 목 전환부 보강 유리 비드(살짝 굵어졌다 가늘어지는 실험실 목 곡선)
+    outerPts.push(new THREE.Vector2(rNeck * 1.16, yNeck - 0.03));
+    outerPts.push(new THREE.Vector2(rNeck * 1.14, yNeck + 0.07));
+
+    // 부드러운 S자 곡선 본체 & 어깨
+    const coneSteps = 34;
+    for (let k = 1; k <= coneSteps; k++) {
+      const t = k / coneSteps;
+      const y = yNeck + 0.07 + (yTop - (yNeck + 0.07)) * t;
+      // 하단 목 필렛(smooth start) + 상단 S자 플레어 어깨
+      const sCurve = t < 0.14
+        ? Math.pow(t / 0.14, 1.45) * 0.14
+        : t > 0.86
+          ? 0.86 + (t - 0.86) * (1 + 0.22 * ((t - 0.86) / 0.14))
+          : t;
+      const r = rNeck * 1.14 + (rTop - rNeck * 1.14) * clamp(sCurve, 0, 1.03);
+      outerPts.push(new THREE.Vector2(r, y));
     }
-    pts.push(new THREE.Vector2(rTop + 0.07, yTop + 0.06));
 
-    const latheGeo = new THREE.LatheGeometry(pts, 64);
+    // 바깥으로 둥글게 말린 실험실 롤드 글라스 립(Rolled Glass Lip)
+    const lipCenterR = rTop + 0.055;
+    const lipCenterY = yTop + 0.055;
+    const lipRad = 0.056;
+    for (let a = 0; a <= 10; a++) {
+      const ang = -Math.PI * 0.6 + (a / 10) * Math.PI * 1.35;
+      outerPts.push(new THREE.Vector2(lipCenterR + Math.cos(ang) * lipRad, lipCenterY + Math.sin(ang) * lipRad));
+    }
 
-    // 붕규산 유리 외벽
-    const glassOuter = new THREE.Mesh(latheGeo, this.mats.glass);
+    const outerGeo = new THREE.LatheGeometry(outerPts, 64);
+
+    // 실험실 유리 주둥이 하단을 28° 비스듬히 커팅(angled bevel-cut tip)
+    const bevelCutSpout = (geo: THREE.BufferGeometry) => {
+      const pos = geo.getAttribute('position');
+      const cutThreshold = ySpout + 0.24;
+      for (let i = 0; i < pos.count; i++) {
+        const y = pos.getY(i);
+        if (y < cutThreshold) {
+          const x = pos.getX(i);
+          const blend = clamp((cutThreshold - y) / 0.24, 0, 1);
+          // 우측 하단이 뾰족하게 내려오는 실험실 경사 컷
+          pos.setY(i, y - x * 0.44 * blend);
+        }
+      }
+      pos.needsUpdate = true;
+      geo.computeVertexNormals();
+    };
+    bevelCutSpout(outerGeo);
+
+    // 2) 실제 유리 두께(wall thickness) 내벽 셸
+    const wallT = 0.036;
+    const innerPts = outerPts.slice(0, outerPts.length - 7).map((p) => new THREE.Vector2(Math.max(0.05, p.x - wallT), p.y));
+    const innerGeo = new THREE.LatheGeometry(innerPts, 64);
+    bevelCutSpout(innerGeo);
+
+    const glassOuter = new THREE.Mesh(outerGeo, this.mats.glass);
     glassOuter.renderOrder = 3;
     this.rig.add(glassOuter);
 
-    // 유리 내벽 두께 셸
-    const glassInner = new THREE.Mesh(latheGeo, this.mats.glassInner);
-    glassInner.scale.set(0.985, 1, 0.985);
+    const glassInner = new THREE.Mesh(innerGeo, this.mats.glassInner);
     glassInner.renderOrder = 2;
     this.rig.add(glassInner);
 
-    // 얇고 선명한 유리 두께 림 + 좌상단 45° 사광 반사 하이라이트 1줄 (비발광 NormalBlending)
-    const glassEdge = new THREE.Mesh(latheGeo, this.mats.glassEdge);
-    glassEdge.scale.set(1.003, 1, 1.003);
+    const glassEdge = new THREE.Mesh(outerGeo, this.mats.glassEdge);
+    glassEdge.scale.set(1.003, 1.001, 1.003);
     glassEdge.renderOrder = 4;
     this.rig.add(glassEdge);
 
-    // 상단·목·주둥이 절제된 산화 황동 링
-    const topRing = new THREE.Mesh(new THREE.TorusGeometry(rTop + 0.065, 0.026, 14, 72), this.mats.brass);
-    topRing.rotation.x = Math.PI / 2;
-    topRing.position.y = yTop + 0.06;
-    this.rig.add(topRing);
+    // -------------------------------------------------------------------------
+    // 3) 브러시드 황동 레토르트 링 클램프(Retort Ring Clamp) + 우측 스탠드 로드 & 널링 나사 노브
+    // -------------------------------------------------------------------------
+    const brassParts: THREE.BufferGeometry[] = [];
+    const brassDarkParts: THREE.BufferGeometry[] = [];
+    const knurlParts: THREE.BufferGeometry[] = [];
+    const basaltParts: THREE.BufferGeometry[] = [];
 
-    const neckRing = new THREE.Mesh(new THREE.TorusGeometry(rNeck + 0.03, 0.022, 12, 48), this.mats.brass);
-    neckRing.rotation.x = Math.PI / 2;
-    neckRing.position.y = yNeck - 0.03;
-    this.rig.add(neckRing);
+    // 깔때기 하부 허리(yClamp)를 감싸는 정밀 레토르트 링
+    const clampPy = 318;
+    const clampY = this.pyTo3D(clampPy);
+    const clampR = this.funnelHalfAt(clampPy) * PX_TO_3D + 0.135;
+    const rodX = rTop + 0.34; // 깔때기 우측 바깥에 단정하게 세워진 황동 스탠드 로드
 
-    const spoutRing = new THREE.Mesh(new THREE.TorusGeometry(rNeck + 0.012, 0.015, 10, 40), this.mats.brassDark);
-    spoutRing.rotation.x = Math.PI / 2;
-    spoutRing.position.y = ySpout;
-    this.rig.add(spoutRing);
+    // 링 본체 (챔퍼 단면 선반 링 + 상하단 보강 림)
+    const ringProfile: ReadonlyArray<readonly [number, number]> = [
+      [clampR - 0.03, -0.055],
+      [clampR + 0.055, -0.055],
+      [clampR + 0.072, -0.035],
+      [clampR + 0.072, 0.035],
+      [clampR + 0.055, 0.055],
+      [clampR - 0.03, 0.055],
+    ];
+    brassParts.push(placeGeo(buildLatheFromPairs(ringProfile, 64), 0, clampY, 0));
+    // 유리 보호용 내부 무광 흑석/코르크 완충 라이너 링
+    basaltParts.push(placeGeo(new THREE.TorusGeometry(clampR - 0.025, 0.022, 12, 56), 0, clampY, 0, Math.PI / 2));
+
+    // 링 우측 연결 소켓 + 수평 연장 로드 (깔때기 허리 → 우측 스탠드 로드)
+    const armStart = clampR + 0.05;
+    const armLen = rodX - armStart;
+    brassParts.push(
+      placeGeo(new THREE.CylinderGeometry(0.052, 0.062, 0.14, 24), armStart + 0.04, clampY, 0, 0, 0, Math.PI / 2),
+      placeGeo(new THREE.CylinderGeometry(0.036, 0.036, armLen, 20), armStart + armLen * 0.5, clampY, 0, 0, 0, Math.PI / 2),
+    );
+    brassDarkParts.push(
+      placeGeo(new THREE.TorusGeometry(0.056, 0.012, 10, 24), armStart + 0.11, clampY, 0, 0, Math.PI / 2),
+    );
+
+    // 보스헤드 클램프 블록 (수직 로드와 수평 암을 체결하는 절삭 황동 블록)
+    brassDarkParts.push(placeGeo(new THREE.BoxGeometry(0.22, 0.28, 0.2), rodX, clampY, 0));
+    brassParts.push(
+      placeGeo(new THREE.CylinderGeometry(0.085, 0.085, 0.34, 24), rodX, clampY, 0),
+      // 나사 스템 (보스헤드 우측에서 바깥으로 돌출)
+      placeGeo(new THREE.CylinderGeometry(0.026, 0.026, 0.22, 16), rodX + 0.16, clampY, 0, 0, 0, Math.PI / 2),
+    );
+    // 다이아몬드 널링 조임 나사 노브(Thumbscrew)
+    knurlParts.push(
+      placeGeo(new THREE.CylinderGeometry(0.085, 0.085, 0.09, 32), rodX + 0.26, clampY, 0, 0, 0, Math.PI / 2),
+    );
+    brassParts.push(
+      placeGeo(new THREE.CylinderGeometry(0.068, 0.085, 0.022, 32), rodX + 0.315, clampY, 0, 0, 0, Math.PI / 2),
+    );
+
+    // 우측 수직 황동 스탠드 로드 + 상단 선반 피니얼 캡 + 하단 받침 칼라
+    const rodBotY = ySpout - 0.18;
+    const rodTopY = yTop + 0.22;
+    const rodH = rodTopY - rodBotY;
+    brassParts.push(
+      placeGeo(new THREE.CylinderGeometry(0.044, 0.048, rodH, 24), rodX, rodBotY + rodH * 0.5, 0),
+      // 상단 선반 가공 피니얼 캡
+      placeGeo(
+        buildLatheFromPairs(
+          [
+            [0.048, 0],
+            [0.072, 0.025],
+            [0.068, 0.06],
+            [0.042, 0.11],
+            [0.006, 0.135],
+          ],
+          28,
+        ),
+        rodX,
+        rodTopY,
+        0,
+      ),
+    );
+    // 하단 묵직한 계단형 현무암+황동 베이스 칼라
+    brassDarkParts.push(
+      placeGeo(new THREE.CylinderGeometry(0.095, 0.13, 0.12, 32), rodX, rodBotY + 0.06, 0),
+    );
+    basaltParts.push(
+      placeGeo(new THREE.CylinderGeometry(0.22, 0.26, 0.1, 36), rodX, rodBotY - 0.04, 0),
+    );
+
+    // 깔때기 목 아래 미세한 황동 기준 링 1개 (유리 목에 딱 밀착)
+    brassDarkParts.push(placeGeo(new THREE.TorusGeometry(rNeck * 1.17, 0.015, 10, 44), 0, yNeck - 0.03, 0, Math.PI / 2));
+
+    this.rig.add(new THREE.Mesh(mergeNormalized(brassParts), this.mats.brass));
+    this.rig.add(new THREE.Mesh(mergeNormalized(brassDarkParts), this.mats.brassDark));
+    this.rig.add(new THREE.Mesh(mergeNormalized(knurlParts), this.mats.brassKnurled));
+    this.rig.add(new THREE.Mesh(mergeNormalized(basaltParts), this.mats.basaltInlay));
+  }
+
+  /**
+   * 2막 하이브리드 3D 모래 볼륨: 깔때기 유리 내벽에 밀착되어 종이 띠 위로 수북이 막혀 있다가
+   * 띠가 빠지면 가운데 깔때기 와류를 그리며 내려가는 연속 3D 규사 매스.
+   */
+  private createFunnelSandVolume(): { geo: THREE.BufferGeometry; mesh: THREE.Mesh } {
+    const segs = SAND_SEGS;
+    // 총 링 수: 하단 중앙(1) + 외벽(SAND_WALL_RINGS+1) + 상단 표면(SAND_TOP_RINGS)
+    const totalRings = 1 + (SAND_WALL_RINGS + 1) + SAND_TOP_RINGS;
+    const vertCount = totalRings * (segs + 1);
+    const positions = new Float32Array(vertCount * 3);
+    const uvs = new Float32Array(vertCount * 2);
+    const indices: number[] = [];
+
+    for (let r = 0; r < totalRings; r++) {
+      const v = r / (totalRings - 1);
+      for (let s = 0; s <= segs; s++) {
+        const u = s / segs;
+        const idx = r * (segs + 1) + s;
+        uvs[idx * 2] = u * 3.0;
+        uvs[idx * 2 + 1] = v * 2.5;
+      }
+    }
+
+    for (let r = 0; r < totalRings - 1; r++) {
+      for (let s = 0; s < segs; s++) {
+        const a = r * (segs + 1) + s;
+        const b = a + 1;
+        const c = a + (segs + 1);
+        const d = c + 1;
+        // 외향 법선(T_r × T_s) 보장: 하단 캡·외벽·상단 표면 모두 바깥을 향함
+        indices.push(a, c, b, b, c, d);
+      }
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+    geo.setIndex(indices);
+
+    const mesh = new THREE.Mesh(geo, this.mats.sandVolume);
+    mesh.renderOrder = 1;
+    mesh.visible = false;
+    return { geo, mesh };
+  }
+
+  /** 실시간 물리 입자 분포와 남은 종이 띠 위치에 맞춰 깔때기 내부 3D 모래 볼륨을 변형한다 */
+  private updateFunnelSandVolume(frameDt: number): void {
+    const n = this.sys.count;
+    const Y = this.sys.y;
+    const X = this.sys.x;
+
+    // 1) 깔때기 내부(목 위)에 머무는 물리 입자 수와 수직 분포 계산
+    let inFunnel = 0;
+    let sumY = 0;
+    let minY = NECK_Y;
+    let maxY = TOP_Y;
+    for (let i = 0; i < n; i++) {
+      const yi = Y[i];
+      if (yi >= TOP_Y - 12 && yi <= NECK_Y - 2 && Math.abs(X[i] - CX) <= this.funnelHalfAt(yi) + 6) {
+        inFunnel++;
+        sumY += yi;
+        if (yi < minY) minY = yi;
+        if (yi > maxY) maxY = yi;
+      }
+    }
+
+    const rem = this.remaining();
+    const targetFill = clamp((inFunnel - 14) / Math.max(120, this.prefillCount * 0.55), 0, 1);
+
+    // 가장 위쪽에 끼어 있는 종이 띠 바로 위에 묵직한 3D 규사 모래층이 단단히 받쳐져 쌓이도록 동기화!
+    // (띠를 하나씩 빼낼 때마다 모래층이 다음 띠 위로 단계적으로 내려앉고, 마지막 띠가 빠지면 목까지 쏟아짐)
+    let highestLodgedY = NECK_Y - 12;
+    if (rem > 0) {
+      let topStrip = 9999;
+      for (const st of this.strips) {
+        if (st.box.state === 'lodged' || st.box.state === 'held') {
+          if (st.box.y < topStrip) topStrip = st.box.y;
+        }
+      }
+      highestLodgedY = topStrip;
+    }
+
+    // 띠가 남아 있으면 최상단 띠 바로 위(highestLodgedY - 14)를 바닥으로, 위쪽은 물리 입자 분포에 맞춰 두텁게 형성
+    const targetBotPy = rem > 0
+      ? clamp(highestLodgedY - 13, TOP_Y + 46, NECK_Y - 22)
+      : clamp(Math.max(maxY, NECK_Y - 4), TOP_Y + 48, NECK_Y);
+
+    const meanY = inFunnel > 0 ? sumY / inFunnel : targetBotPy - 30;
+    const targetTopPy = rem > 0
+      ? clamp(Math.min(minY + 12, targetBotPy - 42), TOP_Y + 20, targetBotPy - 20)
+      : clamp(Math.min(meanY - 24, targetBotPy - 22), TOP_Y + 34, targetBotPy - 16);
+
+    const k = Math.min(1, frameDt * 9.5);
+    this.smoothFill += (targetFill - this.smoothFill) * k;
+    this.smoothTopPy += (targetTopPy - this.smoothTopPy) * k;
+    this.smoothBotPy += (targetBotPy - this.smoothBotPy) * k;
+
+    if (this.smoothFill < 0.03 || this.smoothBotPy - this.smoothTopPy < 12) {
+      this.sandVolMesh.visible = false;
+      return;
+    }
+    this.sandVolMesh.visible = true;
+
+    const pos = this.sandVolGeo.getAttribute('position') as THREE.BufferAttribute;
+    const arr = pos.array as Float32Array;
+    const segs = SAND_SEGS;
+    const yBot3 = this.pyTo3D(this.smoothBotPy);
+    const yTop3 = this.pyTo3D(this.smoothTopPy);
+    const rTopWall = Math.max(0.12, this.funnelHalfAt(this.smoothTopPy) * PX_TO_3D - 0.022);
+    const draining = rem === 0;
+    // 막혀 있을 때는 중앙이 볼록한 모래 언덕, 모두 빠졌을 때는 가운데가 오목하게 빨려 들어가는 와류 깔때기!
+    const centerOffset = draining ? -0.34 * clamp(this.smoothFill, 0.25, 1) : 0.14 * clamp(this.smoothFill, 0.3, 1);
+
+    let ringIdx = 0;
+    const writeRing = (radius: number, y3: number, rippleAmp = 0) => {
+      for (let s = 0; s <= segs; s++) {
+        const a = (s / segs) * Math.PI * 2;
+        const idx = ringIdx * (segs + 1) + s;
+        const rip = rippleAmp > 0 ? Math.sin(a * 5 + ringIdx * 0.9) * rippleAmp : 0;
+        arr[idx * 3] = Math.cos(a) * radius;
+        arr[idx * 3 + 1] = y3 + rip;
+        arr[idx * 3 + 2] = Math.sin(a) * radius;
+      }
+      ringIdx++;
+    };
+
+    // 1) 바닥 중앙 닫힘
+    writeRing(0.01, yBot3);
+
+    // 2) 깔때기 내벽을 따라 올라가는 외벽 링들 (유리 벽과 빈틈없이 밀착)
+    for (let kWall = 0; kWall <= SAND_WALL_RINGS; kWall++) {
+      const t = kWall / SAND_WALL_RINGS;
+      const py = this.smoothBotPy + (this.smoothTopPy - this.smoothBotPy) * t;
+      const r = Math.max(0.08, this.funnelHalfAt(py) * PX_TO_3D - 0.024);
+      const y3 = this.pyTo3D(py);
+      writeRing(r, y3);
+    }
+
+    // 3) 상단 규사 표면 (외곽 → 중앙으로 수렴하며 언덕 또는 배수 와류 형성)
+    for (let kTop = 1; kTop <= SAND_TOP_RINGS; kTop++) {
+      const t = kTop / SAND_TOP_RINGS; // 0(외곽) -> 1(중앙)
+      const r = rTopWall * (1 - t);
+      const profile = draining
+        ? Math.pow(t, 1.55) * centerOffset
+        : Math.sin(t * Math.PI * 0.5) * centerOffset;
+      const y3 = yTop3 + profile;
+      writeRing(Math.max(0.005, r), y3, (1 - t) * 0.007);
+    }
+
+    pos.needsUpdate = true;
+    this.sandVolGeo.computeVertexNormals();
   }
 
   private buildPaperStrips(): void {
-    // 5장의 무광 종이 띠를 깔때기 목 내부에 위 → 아래로 엇갈리게 끼워 배치 (초기 누수 0 보장)
-    const ys = [110, 154, 198, 242, 286];
+    // 5장의 곡률 아카이벌 면지/한지 띠를 깔때기 목 내부에 위 → 아래로 엇갈리게 끼워 배치 (초기 누수 0 보장)
+    const ys = [132, 172, 212, 252, 292];
     const xOffs = [-9, 10, -8, 9, -5];
     const stripH = 34;
 
@@ -227,12 +529,12 @@ export class Act2View implements ActView {
       const tex = createPaperStripTexture(def.label);
       const faceMat = new THREE.MeshStandardMaterial({
         map: tex,
-        roughness: 0.92,
+        roughness: 0.9,
         metalness: 0.0,
         transparent: true,
         opacity: 1,
         envMap: this.mats.envMap,
-        envMapIntensity: 0.14,
+        envMapIntensity: 0.18,
       });
       const edgeMat = this.mats.paperEdge.clone();
       edgeMat.transparent = true;
@@ -240,16 +542,18 @@ export class Act2View implements ActView {
 
       const w3 = stripW * PX_TO_3D;
       const h3 = stripH * PX_TO_3D;
-      const d3 = 0.036; // 두꺼운 아카이벌 코튼 종이 띠 두께
+      const d3 = 0.022; // 실제 1.4mm 느낌의 두꺼운 아카이벌 면지 단면
+      const archDepth = 0.044;
       const group = new THREE.Group();
 
-      // BoxGeometry 6면 재질: [right, left, top, bottom, front, back]
-      const bodyGeo = new THREE.BoxGeometry(w3, h3, d3);
+      // 미세 곡률 + S-웨이브 + 실제 두께감을 가진 3D 종이 띠 지오메트리
+      const bodyGeo = createCurvedPaperStripGeometry(w3, h3, d3, archDepth, k % 2 === 0 ? 0.014 : -0.014, 24);
       const bodyMesh = new THREE.Mesh(bodyGeo, [edgeMat, edgeMat, edgeMat, edgeMat, faceMat, faceMat]);
       bodyMesh.userData.noticeIndex = k;
+      bodyMesh.renderOrder = 2;
       group.add(bodyMesh);
 
-      const zPos = 0.22 + (4 - k) * 0.022;
+      const zPos = 0.24 + (4 - k) * 0.024;
       group.position.set(this.pxTo3D(box.x), this.pyTo3D(box.y), zPos);
       group.rotation.z = -box.angle;
       this.rig.add(group);
@@ -265,7 +569,7 @@ export class Act2View implements ActView {
         tex,
         hw3: w3 * 0.5 + 0.03,
         hh3: h3 * 0.5 + 0.03,
-        hd3: d3 * 0.5 + 0.04,
+        hd3: d3 * 0.5 + archDepth + 0.04,
         zPos,
         vz: 0,
         rotX: 0,
@@ -317,6 +621,9 @@ export class Act2View implements ActView {
     this.flowSum = 0;
     this.flowRate = 0;
     this.flowed = 0;
+    this.smoothFill = 1;
+    this.smoothTopPy = 74;
+    this.smoothBotPy = 119;
   }
 
   remaining(): number {
@@ -368,7 +675,6 @@ export class Act2View implements ActView {
       st.fade = 0;
       st.group.visible = false;
     } else {
-      // 종이 띠가 옆으로 쓱 뽑혀 나가는 자연스러운 궤적
       b.state = 'free';
       b.vx = dir * rand(135, 220);
       b.vy = rand(-75, -20);
@@ -395,7 +701,6 @@ export class Act2View implements ActView {
     for (const st of this.strips) {
       const b = st.box;
       if (b.state !== 'lodged' && b.state !== 'held') continue;
-      // 끼어 있는 상태(lodged)에서는 양쪽 유리벽까지 밀착해 초기 누수 0 보장
       const sealPad = b.state === 'lodged' ? 38 : 0;
       const hw = b.hw + sealPad;
       const hh = b.hh;
@@ -560,12 +865,16 @@ export class Act2View implements ActView {
 
   sync(_elapsed: number, frameDt: number, pointerNdcX: number, pointerNdcY: number): void {
     const targetYaw = this.reduced ? 0 : pointerNdcX * 0.08;
-    const targetPitch = this.reduced ? 0.03 : 0.03 + pointerNdcY * 0.04;
+    const targetPitch = this.reduced ? 0.05 : 0.055 + pointerNdcY * 0.04;
     const lerp = Math.min(1, frameDt * 5);
     this.yaw += (targetYaw - this.yaw) * lerp;
     this.pitch += (targetPitch - this.pitch) * lerp;
     this.rig.rotation.set(this.pitch, this.yaw, 0);
 
+    // 1) 하이브리드 3D 모래 볼륨 실시간 동기화
+    this.updateFunnelSandVolume(frameDt);
+
+    // 2) 종이 띠 동기화
     for (const st of this.strips) {
       const b = st.box;
       if (b.state === 'gone') {
@@ -581,7 +890,7 @@ export class Act2View implements ActView {
       st.edgeMat.opacity = smoothFade;
     }
 
-    // 비발광 건조 규사 동기화
+    // 3) 물리 규사 입자 동기화 (낙하·표면·목 통과 알갱이)
     const n = this.sys.count;
     const X = this.sys.x;
     const Y = this.sys.y;
@@ -601,10 +910,10 @@ export class Act2View implements ActView {
       const wy = -(py - CY) * PX_TO_3D;
       const hw = this.funnelHalfAt(py);
       const dx = px - CX;
-      const zAvail = Math.sqrt(Math.max(0, (hw - 4) * (hw - 4) - dx * dx)) * PX_TO_3D * 0.56;
-      const wz = ZS[i] * Math.min(zAvail, 0.72);
+      const zAvail = Math.sqrt(Math.max(0, (hw - 4) * (hw - 4) - dx * dx)) * PX_TO_3D * 0.62;
+      const wz = ZS[i] * Math.min(zAvail, 0.78);
 
-      const s = R[i] * PX_TO_3D * 1.44;
+      const s = R[i] * PX_TO_3D * 1.4;
       const tone = C[i] & 15;
       writeSandInstance(
         matArr,
@@ -642,7 +951,7 @@ export class Act2View implements ActView {
         }
       }
     }
-    const px = CX + e.localX / PX_TO_3D;
+    const px = CX + (e.localX - this.rig.position.x) / PX_TO_3D;
     const py = CY - e.localY / PX_TO_3D;
     const pad = e.pointerType === 'touch' ? 12 : 4;
     for (const st of this.strips) {
@@ -660,28 +969,28 @@ export class Act2View implements ActView {
 
   onPointerDown(e: ActPointerEvent): boolean {
     const hit = this.findHitStrip(e);
-    if (!hit) return false; // 띠 밖 빈 영역 → 네이티브 스크롤 통과!
+    if (!hit) return false;
 
     if (this.reduced) {
       this.pullOutStrip(hit, hit.index % 2 === 0 ? 1 : -1);
       return true;
     }
 
-    const px = CX + e.localX / PX_TO_3D;
+    const px = CX + (e.localX - this.rig.position.x) / PX_TO_3D;
     const py = CY - e.localY / PX_TO_3D;
     this.held = hit;
     this.activePointerId = e.pointerId;
     this.downClient = { x: e.clientX, y: e.clientY };
     this.grabbedAt = performance.now();
     hit.box.startDrag(px, py);
-    hit.zPos = 0.52;
+    hit.zPos = 0.56;
     this.sys.wake();
     return true;
   }
 
   onPointerMove(e: ActPointerEvent): void {
     if (!this.held || e.pointerId !== this.activePointerId) return;
-    const px = CX + e.localX / PX_TO_3D;
+    const px = CX + (e.localX - this.rig.position.x) / PX_TO_3D;
     const py = CY - e.localY / PX_TO_3D;
     this.held.box.targetX = px;
     this.held.box.targetY = py;
@@ -791,7 +1100,7 @@ export class Act2View implements ActView {
 
   private restoreHeld(st: PaperStrip3D): void {
     st.box.reset();
-    st.zPos = 0.22 + (4 - st.index) * 0.022;
+    st.zPos = 0.24 + (4 - st.index) * 0.024;
     st.rotX = st.rotY = 0;
   }
 
@@ -884,7 +1193,7 @@ export class Act2View implements ActView {
     this.carryAcc = 0;
     this.strips.forEach((st, k) => {
       st.box.reset();
-      st.zPos = 0.22 + (4 - k) * 0.022;
+      st.zPos = 0.24 + (4 - k) * 0.024;
       st.vz = st.rotX = st.rotY = st.vrx = st.vry = 0;
       st.fade = 1;
       st.faceMat.opacity = 1;
@@ -899,13 +1208,14 @@ export class Act2View implements ActView {
 
   dispose(): void {
     this.instanced.geometry.dispose();
+    this.sandVolGeo.dispose();
     for (const st of this.strips) {
       st.tex.dispose();
       st.faceMat.dispose();
       st.edgeMat.dispose();
     }
     this.root.traverse((obj) => {
-      if (obj instanceof THREE.Mesh && obj !== this.instanced) {
+      if (obj instanceof THREE.Mesh && obj !== this.instanced && obj !== this.sandVolMesh) {
         obj.geometry.dispose();
       }
     });
